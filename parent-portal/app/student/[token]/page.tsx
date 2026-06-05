@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { Calendar, ChevronRight } from 'lucide-react';
 import { DefinitionAccordion } from '@/components/student/definition-accordion';
 import { Button } from '@/components/ui/button';
@@ -8,6 +9,24 @@ import { resolveStudentAssets } from '@/lib/student-assets';
 export const revalidate = 60;
 
 type PageProps = { params: { token: string } };
+
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const decoded = decodeURIComponent(params.token);
+  try {
+    const data = await fetchStudentPayload(decoded);
+    const name = String(data.name || '').trim();
+    if (name && !data.error) {
+      const description = `${name}さんの振替残数確認用サイト`;
+      return {
+        description,
+        openGraph: { description }
+      };
+    }
+  } catch {
+    /* ルート layout の既定説明文にフォールバック */
+  }
+  return {};
+}
 
 export default async function StudentPage({ params }: PageProps) {
   const { token } = params;
