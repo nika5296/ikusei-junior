@@ -23,7 +23,8 @@ var ROSTER = {
 
   /** 背景色 */
   COLOR: {
-    GRAY:         '#b7b7b7', // レギュラー外（入力不可）濃いグレー
+    GRAY:         '#b7b7b7', // レギュラー外（入力不可）
+    LEAVE_GRAY:   '#737373', // 休会中（曜日外より濃いグレー）
     WHITE:        '#ffffff', // レギュラー日（入力対象）
     LIGHT_YELLOW: '#fff2cc', // 振替出席
     LIGHT_RED:    '#ffd6d6', // 未入力アラート
@@ -502,9 +503,10 @@ function isRosterMakeupYellowCfRule_(rule, fc, lastDateCol) {
 /** Single display rule used by form sync and daily missing-attendance checks.
  * No email side effects. Keep the existing JST today-inclusive cutoff.
  */
-function rosterAttendanceBackground_(value, isRegular, isDue) {
+function rosterAttendanceBackground_(value, isRegular, isDue, isOnLeave) {
   if (value === '振') return ROSTER.COLOR.LIGHT_YELLOW;
-  if (value === '休' || !isRegular) return ROSTER.COLOR.GRAY;
+  if (isOnLeave || value === '休') return ROSTER.COLOR.LEAVE_GRAY;
+  if (!isRegular) return ROSTER.COLOR.GRAY;
   if (value === '' && isDue) return ROSTER.COLOR.LIGHT_RED;
   return ROSTER.COLOR.WHITE;
 }
@@ -529,7 +531,7 @@ function applyBackground(sheet, year, month) {
       var cellVal = String(valueMatrix[si][di] || '').trim();
       var isRegular = !isOnLeave && arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(date));
       var dateOnly = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-      return rosterAttendanceBackground_(cellVal, isRegular, dateOnly <= today);
+      return rosterAttendanceBackground_(cellVal, isRegular, dateOnly <= today, isOnLeave);
     });
   });
 
@@ -666,8 +668,8 @@ function updateSheetFromLogMap_(sheet, year, month, latestMap) {
         fontColor = '#000000';
         fontSize  = 10;
       } else if (displayVal === ROSTER.STATUS_DISPLAY['休会']) { // '休'
-        bg        = ROSTER.COLOR.GRAY;
-        fontColor = '#666666';
+        bg        = ROSTER.COLOR.LEAVE_GRAY;
+        fontColor = '#ffffff';
         fontSize  = 10;
       } else if (displayVal === ROSTER.STATUS_DISPLAY['欠席']) { // '欠'
         bg        = ROSTER.COLOR.WHITE;
@@ -979,7 +981,7 @@ function checkMissing() {
       var isRegular = !isLeave &&
                       arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(dates[d]));
 
-      var bg = rosterAttendanceBackground_(val, isRegular, dateOnly <= today);
+      var bg = rosterAttendanceBackground_(val, isRegular, dateOnly <= today, isLeave);
       rowBGs.push(bg);
       if (bg === ROSTER.COLOR.LIGHT_RED) {
         missingList.push({
