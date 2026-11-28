@@ -153,7 +153,7 @@ function processEnrollmentRow_(sheet, row) {
   var note     = String(vals[NE_COL.NOTE - 1]         || '').trim();
 
   // 処理済み or 必須項目未入力はスキップ
-  if (status === NE_STATUS_DONE) return false;
+  if (status.indexOf(NE_STATUS_DONE) === 0) return false;
   if (!name || !days || !dateRaw)  return false;
 
   // 入会日をパース（Date / "YYYY/M/D" / "YYYY年M月D日" など）
@@ -240,7 +240,7 @@ function processAllPendingEnrollments_() {
 
   for (var r = NE_DATA_START_ROW; r <= sh.getLastRow(); r++) {
     var status = String(sh.getRange(r, NE_COL.STATUS).getValue() || '').trim();
-    if (status === NE_STATUS_DONE) { skipped++; continue; }
+    if (status.indexOf(NE_STATUS_DONE) === 0) { skipped++; continue; }
 
     var name  = String(sh.getRange(r, NE_COL.NAME).getValue()         || '').trim();
     var days  = String(sh.getRange(r, NE_COL.REGULAR_DAYS).getValue() || '').trim();

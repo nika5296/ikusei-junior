@@ -197,7 +197,7 @@ function createSheetForMonth(year, month, opt) {
 
   var existing = ss.getSheetByName(name);
   if (existing) {
-    if (rebuildLayout) {
+    if (rebuildLayout || !memberRosterLayoutMatches_(existing, year, month)) {
       Logger.log('シート「' + name + '」既存: レイアウト＋背景を更新します。');
       applyLayout(existing, year, month);
     } else {
@@ -225,6 +225,77 @@ function createSheetForMonth(year, month, opt) {
  * @param {number} year
  * @param {number} month
  */
+/** Compare the live row ordering before writing by position. */
+function memberRosterLayoutMatches_(sheet, year, month) {
+  var students = sortStudents_(getStudentsForMonth_(year, month));
+  var actual = sheet.getRange(4, 1, students.length + 1, 3).getDisplayValues();
+  for (var i = 0; i < students.length; i++) {
+    var st = students[i];
+    var name = st.name + (st.enrollmentStatus === '休会' ? ' (休会)' : '');
+    if (actual[i][0] !== name || actual[i][1] !== String(st.grade || '') ||
+        actual[i][2] !== st.regularWeekdays.join(',')) return false;
+  }
+  return actual[students.length][0] === '';
+}
+
+/** Capture existing day marks by name and calendar date, not by row index. */
+function snapshotRosterMarks_(sheet) {
+  var values = sheet.getDataRange().getDisplayValues();
+  var marks = [];
+  if (values.length < 4) return marks;
+  for (var r = 3; r < values.length && values[r][0]; r++) {
+    var name = values[r][0].replace(/\s*\(休会\)$/, '');
+    for (var c = ROSTER.FIXED_COLS; c < values[2].length; c++) {
+      var m = String(values[2][c]).match(/^(\d{1,2})\/(\d{1,2})$/);
+      if (m && values[r][c] !== '') marks.push({ name: name,
+        date: Number(m[1]) + '/' + Number(m[2]), value: values[r][c] });
+    }
+  }
+  return marks;
+}
+
+function restoreRosterMarks_(sheet, students, dates, marks) {
+  var names = Object.create(null);
+  students.forEach(function(st, i) {
+    var key = memberNameKey_(st.name);
+    names[key] = Object.prototype.hasOwnProperty.call(names, key) ? null : i;
+  });
+  var dateCols = Object.create(null);
+  dates.forEach(function(d, i) { dateCols[(d.getMonth() + 1) + '/' + d.getDate()] = i; });
+  marks.forEach(function(mark) {
+    var r = names[memberNameKey_(mark.name)];
+    var c = dateCols[mark.date];
+    if (r == null || c == null) return;
+    sheet.getRange(4 + r, ROSTER.FIXED_COLS + 1 + c).setValue(mark.value);
+  });
+}
+
+/** Backup any marked roster before rebuilding so even removed students' historical
+ * manual entries can be recovered. Archive tabs do not match the roster suffix.
+ */
+function backupMarkedRoster_(sheet, year, month, marks) {
+  if (!marks.length) return;
+  var ss = sheet.getParent();
+  var stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd_HHmmss_SSS');
+  var name = '名簿退避_' + year + '_' + month + '_' + stamp;
+  sheet.copyTo(ss).setName(name).hideSheet();
+}
+
+/** Historical layouts are not rewritten implicitly. For current/future months,
+ * reconcile before positional log/summary writes.
+ */
+function prepareRosterForPositionalWrite_(sheet, year, month) {
+  if (memberRosterLayoutMatches_(sheet, year, month)) return true;
+  var now = getNowJST_();
+  if (year * 12 + month < now.year * 12 + now.month) {
+    Logger.log('旧月名簿の行不一致のため同期保留: ' + sheet.getName());
+    return false;
+  }
+  applyLayout(sheet, year, month);
+  applyBackground(sheet, year, month);
+  return true;
+}
+
 function applyLayout(sheet, year, month) {
   var students = sortStudents_(getStudentsForMonth_(year, month));
   var dates = getLessonDates(year, month);
@@ -233,6 +304,10 @@ function applyLayout(sheet, year, month) {
   var totalCols = fc + dates.length + sc;
   var dataRows = students.length;
 
+  var oldMarks = snapshotRosterMarks_(sheet);
+  backupMarkedRoster_(sheet, year, month, oldMarks);
+  // Old merged memo cells may overlap the new student rows.
+  sheet.getDataRange().breakApart();
   // ── クリア ──────────────────────────────────────────────
   sheet.clearContents();
   sheet.clearFormats();
@@ -358,6 +433,7 @@ function applyLayout(sheet, year, month) {
   sheet.setFrozenRows(3);
   sheet.setFrozenColumns(ROSTER.FIXED_COLS);
 
+  restoreRosterMarks_(sheet, students, dates, oldMarks);
   // ── 曜日別人数サマリー ──────────────────────────────────
   buildDaySummary_(sheet, year, month, students);
 
@@ -512,7 +588,7 @@ function updateFromLog() {
     var month = Number(parts[1]);
     var sheetName = getRosterSheetName_(year, month);
     var sheet = ss.getSheetByName(sheetName);
-    if (!sheet) return;
+    if (!sheet || !prepareRosterForPositionalWrite_(sheet, year, month)) return;
 
     // ログ反映前に必ずレギュラー枠の背景を確定（振セルは applyBackground 内で黄を維持）
     applyBackground(sheet, year, month);
@@ -617,7 +693,8 @@ function updateSummary() {
     if (name.indexOf(ROSTER.SHEET_SUFFIX) < 0) return;
     var m = name.match(/^(\d{4})年(\d{1,2})月/);
     if (!m) return;
-    updateSummaryForSheet_(sheet, Number(m[1]), Number(m[2]));
+    var y = Number(m[1]), mo = Number(m[2]);
+    if (prepareRosterForPositionalWrite_(sheet, y, mo)) updateSummaryForSheet_(sheet, y, mo);
   });
 }
 
@@ -790,6 +867,7 @@ function buildMemo_(sheet, year, month, numStudents) {
   var totalRows   = 1 + contentRows; // ヘッダー + 内容行
 
   // 既存内容を広めにクリア
+  sheet.getRange(startRow, startCol, totalRows + 4, colSpan).breakApart();
   sheet.getRange(startRow, startCol, totalRows + 4, colSpan)
     .clearContent()
     .clearFormat()

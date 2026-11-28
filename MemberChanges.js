@@ -39,11 +39,17 @@ function loadScheduledChanges_() {
 
   var values = sh.getDataRange().getValues();
   var changes = [];
+  var nameIndex = memberNameIndex_(loadMasterRecords_());
 
-  for (var i = 1; i < values.length; i++) {
+  for (var i = CHANGES_DATA_START_ROW - 1; i < values.length; i++) {
     var row = values[i];
     var studentId   = String(row[CHANGES_COL.STUDENT_ID - 1] || '').trim();
     var applyRawVal = row[CHANGES_COL.APPLY_MONTH - 1];
+    // A missing calculated ID must not silently discard a uniquely identifiable member.
+    if (!studentId) {
+      var found = nameIndex[memberNameKey_(row[CHANGES_COL.NAME - 1])];
+      if (found) studentId = found.studentId;
+    }
     if (!studentId || applyRawVal === '' || applyRawVal === null || applyRawVal === undefined) continue;
 
     // 適用年月を解析
@@ -62,7 +68,7 @@ function loadScheduledChanges_() {
         applyMonth = Number(parts[1]);
       }
     }
-    if (!applyYear || !applyMonth) continue;
+    if (!applyYear || applyMonth < 1 || applyMonth > 12) continue;
 
     var daysRaw = String(row[CHANGES_COL.REGULAR_DAYS - 1] || '').trim();
     var regularDays = daysRaw ? parseRegularWeekdays_(daysRaw) : null; // null = 変更なし
@@ -125,24 +131,46 @@ function isWithdrawnEnrollmentStatus_(status) {
  * @param {number} month
  * @returns {Array<Object>} 有効な生徒オブジェクト（enrollmentStatus フィールド付き）
  */
+/** Normalize whitespace only; ambiguous names are never guessed. */
+function memberNameKey_(name) {
+  return String(name || '').replace(/[\s\u3000]/g, '');
+}
+function memberNameIndex_(master) {
+  var index = Object.create(null);
+  master.forEach(function(st) {
+    var key = memberNameKey_(st.name);
+    if (!key) return;
+    index[key] = Object.prototype.hasOwnProperty.call(index, key) ? null : st;
+  });
+  return index;
+}
+/** Apply changes in chronological order, with later rows winning in the same month.
+ * Blank fields retain the last effective value, not the original master value.
+ */
+function mergedChangesThroughMonth_(changes, year, month) {
+  var cutoff = year * 12 + month;
+  var ordered = changes.map(function(ch, i) { return { ch: ch, i: i }; })
+    .filter(function(x) { return x.ch.applyYear * 12 + x.ch.applyMonth <= cutoff; })
+    .sort(function(a, b) {
+      return a.ch.applyYear * 12 + a.ch.applyMonth - b.ch.applyYear * 12 - b.ch.applyMonth || a.i - b.i;
+    });
+  var result = Object.create(null);
+  ordered.forEach(function(x) {
+    var ch = x.ch;
+    var state = result[ch.studentId] || { regularDays: null, course: null, status: null };
+    if (ch.regularDays !== null) state.regularDays = ch.regularDays;
+    if (ch.course) state.course = ch.course;
+    if (ch.status) state.status = ch.status;
+    result[ch.studentId] = state;
+  });
+  return result;
+}
+
 function getStudentsForMonth_(year, month) {
   var base    = loadMasterRecords_();
   var changes = loadScheduledChanges_();
 
-  // 生徒IDごとに「指定月以前で最新」の変更を抽出
-  var latestMap = {};
-  for (var i = 0; i < changes.length; i++) {
-    var ch = changes[i];
-    var isApplicable = ch.applyYear < year ||
-                       (ch.applyYear === year && ch.applyMonth <= month);
-    if (!isApplicable) continue;
-
-    var prev = latestMap[ch.studentId];
-    var isNewer = !prev ||
-                  ch.applyYear > prev.applyYear ||
-                  (ch.applyYear === prev.applyYear && ch.applyMonth > prev.applyMonth);
-    if (isNewer) latestMap[ch.studentId] = ch;
-  }
+  var latestMap = mergedChangesThroughMonth_(changes, year, month);
 
   // マスタ生徒に変更を適用
   var existingIds = {};
@@ -227,20 +255,7 @@ function getEffectiveMemberStateForMonth_(studentId, year, month) {
     }
   }
 
-  var changes = loadScheduledChanges_();
-  var latestMap = {};
-  for (var j = 0; j < changes.length; j++) {
-    var ch = changes[j];
-    var isApplicable =
-      ch.applyYear < year || (ch.applyYear === year && ch.applyMonth <= month);
-    if (!isApplicable) continue;
-    var prev = latestMap[ch.studentId];
-    var isNewer =
-      !prev ||
-      ch.applyYear > prev.applyYear ||
-      (ch.applyYear === prev.applyYear && ch.applyMonth > prev.applyMonth);
-    if (isNewer) latestMap[ch.studentId] = ch;
-  }
+  var latestMap = mergedChangesThroughMonth_(loadScheduledChanges_(), year, month);
 
   var ch = latestMap[studentId];
   var course = st.course;
@@ -475,8 +490,7 @@ function setNameDropdown_(sh) {
   if (!masterSh) return;
 
   // マスタの氏名列（B列）のデータ行範囲
-  var lastMasterRow = Math.max(masterSh.getLastRow(), 2);
-  var nameRange = masterSh.getRange(2, CONFIG.MASTER_COL.NAME, lastMasterRow - 1, 1);
+  var nameRange = masterSh.getRange('B2:B');
 
   var rule = SpreadsheetApp.newDataValidation()
     .requireValueInRange(nameRange, true) // プルダウン表示あり
@@ -484,7 +498,7 @@ function setNameDropdown_(sh) {
     .setHelpText('生徒マスタの名前一覧。新規入会は直接入力も可能です。')
     .build();
 
-  var maxRows = 200;
+  var maxRows = sh.getMaxRows() - CHANGES_DATA_START_ROW + 1;
   sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.NAME, maxRows, 1)
     .setDataValidation(rule);
 }
@@ -661,7 +675,12 @@ function dispatchPanelFunc_(funcName) {
   }
 }
 
-function onEdit(e) {
+function onEditInstalled_(e) {
+  if (!e || !e.range) return;
+  // Installed trigger has authorization; never operate on a different workbook.
+  if (e.source && getSpreadsheet_().getId() !== e.source.getId()) {
+    throw new Error('メンバー同期: データ参照先と編集対象のブックが一致しません');
+  }
   var range     = e.range;
   var sheet     = range.getSheet();
   var sheetName = sheet.getName();
@@ -715,6 +734,7 @@ function onEdit(e) {
 
       idCell.setValue(generateNextStudentId_());
     }
+    scheduleAttendanceSyncAfterMemberEdit_();
     return;
   }
 
@@ -724,7 +744,7 @@ function onEdit(e) {
 
     // 処理済みチェック
     var neStatus = String(sheet.getRange(row, NE_COL.STATUS).getValue() || '').trim();
-    if (neStatus === NE_STATUS_DONE) return;
+    if (neStatus.indexOf(NE_STATUS_DONE) === 0) return;
 
     // 必須3項目がすべて入力されたら自動処理
     var neName = String(sheet.getRange(row, NE_COL.NAME).getValue()         || '').trim();
@@ -733,34 +753,22 @@ function onEdit(e) {
 
     if (neName && neDays && neDate) {
       if (processEnrollmentRow_(sheet, row)) {
-        syncAttendanceBooksAfterMemberChange_();
+        scheduleAttendanceSyncAfterMemberEdit_();
       }
     }
     return;
   }
 
-  // ── 変更予定シート: 氏名・適用内容の変更 → 生徒ID補完 + 名簿同期 ──
-  if (sheetName === CHANGES_SHEET_NAME && row >= CHANGES_DATA_START_ROW) {
-    if (col === CHANGES_COL.NAME) {
-      var inputName = String(e.value || '').trim();
-      if (!inputName) {
-        sheet.getRange(row, CHANGES_COL.STUDENT_ID).clearContent();
-      } else {
-        var master = loadMasterRecords_();
-        for (var i = 0; i < master.length; i++) {
-          if (master[i].name === inputName) {
-            sheet.getRange(row, CHANGES_COL.STUDENT_ID).setValue(master[i].studentId);
-            break;
-          }
-        }
+  // A multi-cell paste may include the name, month and status in one edit.
+  if (sheetName === CHANGES_SHEET_NAME && range.getLastRow() >= CHANGES_DATA_START_ROW &&
+      col <= CHANGES_COL.NOTE && range.getLastColumn() >= CHANGES_COL.STUDENT_ID) {
+    if (col <= CHANGES_COL.NAME && range.getLastColumn() >= CHANGES_COL.NAME) {
+      var nameIndex = memberNameIndex_(loadMasterRecords_());
+      for (var r = Math.max(row, CHANGES_DATA_START_ROW); r <= range.getLastRow(); r++) {
+        setChangeIdFormula_(sheet, r, nameIndex);
       }
-      scheduleAttendanceSyncAfterMemberEdit_();
-      return;
     }
-    if (col >= CHANGES_COL.STUDENT_ID && col <= CHANGES_COL.NOTE) {
-      scheduleAttendanceSyncAfterMemberEdit_();
-    }
-    return;
+    scheduleAttendanceSyncAfterMemberEdit_();
   }
 }
 
@@ -783,6 +791,19 @@ function refreshNameDropdown_() {
  * 変更予定シートの生徒IDをマスタの氏名から一括補完する
  * （氏名はあるが生徒IDが空の行を補完したいときに手動実行）
  */
+/** Per-row formula is compatible with existing manually entered historical IDs. */
+function setChangeIdFormula_(sheet, row, nameIndex) {
+  var nameCell = sheet.getRange(row, CHANGES_COL.NAME);
+  var idCell = sheet.getRange(row, CHANGES_COL.STUDENT_ID);
+  var name = String(nameCell.getValue() || '').trim();
+  var st = nameIndex[memberNameKey_(name)];
+  if (st && name !== st.name) nameCell.setValue(st.name);
+  var c = 'C' + row;
+  var formula = '=IF(' + c + '="","",IF(COUNTIF(\'生徒マスタ\'!$B$2:$B,' + c +
+    ')=1,XLOOKUP(' + c + ',\'生徒マスタ\'!$B$2:$B,\'生徒マスタ\'!$A$2:$A,""),""))';
+  if (idCell.getFormula() !== formula) idCell.setFormula(formula);
+}
+
 function fillChangeSheetNames_() {
   var ss = getSpreadsheet_();
   var sh = ss.getSheetByName(CHANGES_SHEET_NAME);
@@ -791,27 +812,16 @@ function fillChangeSheetNames_() {
     return;
   }
 
-  var master = loadMasterRecords_();
-  var idByName = {};
-  master.forEach(function(st) { idByName[st.name] = st.studentId; });
-
-  var lastRow = sh.getLastRow();
-  if (lastRow < CHANGES_DATA_START_ROW) return;
-
-  var dataRows = lastRow - CHANGES_DATA_START_ROW + 1;
-  var ids   = sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STUDENT_ID, dataRows, 1).getValues();
-  var names = sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.NAME,       dataRows, 1).getValues();
+  var nameIndex = memberNameIndex_(loadMasterRecords_());
   var filled = 0;
-
-  for (var i = 0; i < names.length; i++) {
-    var name = String(names[i][0] || '').trim();
-    var id   = String(ids[i][0]   || '').trim();
-    if (name && !id && idByName[name]) {
-      ids[i][0] = idByName[name];
+  for (var row = CHANGES_DATA_START_ROW; row <= sh.getLastRow(); row++) {
+    var name = String(sh.getRange(row, CHANGES_COL.NAME).getValue() || '').trim();
+    var id = String(sh.getRange(row, CHANGES_COL.STUDENT_ID).getValue() || '').trim();
+    if (name && !id && nameIndex[memberNameKey_(name)]) {
+      setChangeIdFormula_(sh, row, nameIndex);
       filled++;
     }
   }
-
-  sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STUDENT_ID, dataRows, 1).setValues(ids);
+  scheduleAttendanceSyncAfterMemberEdit_();
   SpreadsheetApp.getUi().alert('生徒IDを補完しました（' + filled + '件）。');
 }

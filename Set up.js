@@ -29,6 +29,7 @@ function onOpen() {
       .addItem('変更予定シートを作成/設定（プルダウン付き）', 'initChangesSheet_')
       .addItem('氏名プルダウンをマスタの最新状態に更新', 'refreshNameDropdown_')
       .addItem('生徒IDを氏名から一括補完（未入力行）', 'fillChangeSheetNames_')
+      .addItem('メンバー変更を今すぐ同期', 'runPendingMemberSync_')
     )
 
     // ── 初期設定・管理（日運用で使う項目に絞る）──────────

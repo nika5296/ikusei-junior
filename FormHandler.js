@@ -294,7 +294,8 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   logSh.getRange(startRow, 1, newRows.length, newRows[0].length).setValues(newRows);
 
   if (!skipRecompute) {
-    recomputeSummary_();
+    // onFormSubmit and reprocessLastFormRow_ already hold the script lock.
+    recomputeSummaryCore_();
     updateFromLog();
     updateSummary();
   }

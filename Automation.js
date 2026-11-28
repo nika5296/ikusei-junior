@@ -9,6 +9,8 @@
 /** 一本化時に削除する既存トリガーのハンドラ名（手動で別用途に付けた同名は消えます） */
 var AUTOMATION_TRIGGER_HANDLERS = [
   'onFormSubmit',
+  'onEditInstalled_',
+  'runPendingMemberSync_',
   'morningBatch9am_',
   'morningBatch8am_',
   'dailyAttendanceAlert_',
@@ -17,8 +19,8 @@ var AUTOMATION_TRIGGER_HANDLERS = [
   'rosterDailyUpdate_'
 ];
 
-/** メンバー変更シート連続編集時の名簿同期間隔（ミリ秒） */
-var MEMBER_EDIT_SYNC_THROTTLE_MS = 90000;
+/** Store a digest only after successful sync. Edits during a sync are detected next run. */
+var MEMBER_SYNC_DIGEST_KEY = 'MEMBER_SYNC_DIGEST_V2';
 
 /**
  * 推奨: 自動化用トリガーを一式で登録し直す（既存の上記ハンドラは削除してから再作成）
@@ -45,6 +47,10 @@ function installScheduledAutomationTriggers_() {
     .onFormSubmit()
     .create();
 
+  ScriptApp.newTrigger('onEditInstalled_').forSpreadsheet(ssId).onEdit().create();
+  ScriptApp.newTrigger('runPendingMemberSync_').timeBased().everyMinutes(5).create();
+  scheduleAttendanceSyncAfterMemberEdit_();
+
   SpreadsheetApp.getUi().alert(
     '自動化トリガーを登録しました（' +
       CONFIG.TIMEZONE +
@@ -54,7 +60,7 @@ function installScheduledAutomationTriggers_() {
       '【毎朝9時】\n' +
       '（期末のみ）翌月名簿シート作成 → ログを名簿へ → 集計更新 → 前日の名簿未入力があればメール（名簿で送らない場合のみフォーム未回答アラート）\n\n' +
       '【メンバー変更予定・新規入会】\n' +
-      '編集後、自動で名簿を同期します（約90秒に1回まで）。\n\n' +
+      '入力変更を検知し、5分ごとに名簿を同期します（失敗時・連続入力時も再試行）。\n\n' +
       '※旧「毎朝7時・8時」トリガーは削除済みです。再登録が必要なら本メニューを再実行してください。'
   );
 }
@@ -63,13 +69,14 @@ function installScheduledAutomationTriggers_() {
  * 毎朝9時・時間主導トリガーから実行
  */
 function morningBatch9am_() {
+  runPendingMemberSync_();
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
     autoCreateNextMonths();
     ensureSheets_internal_({ rebuildLayout: false });
     updateFromLog();
-    recomputeSummary_();
+    recomputeSummaryCore_();
     updateSummary();
     var rosterMailSent = checkMissing();
     if (!rosterMailSent) {
@@ -97,9 +104,9 @@ function syncAttendanceBooksAfterMemberChange_() {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
-    ensureSheets_internal_({ rebuildLayout: true });
+    ensureSheets_internal_({ rebuildLayout: false });
     updateFromLog();
-    recomputeSummary_();
+    recomputeSummaryCore_();
     updateSummary();
   } finally {
     lock.releaseLock();
@@ -110,10 +117,43 @@ function syncAttendanceBooksAfterMemberChange_() {
  * メンバー変更予定シートの編集に反応（連打時はスロットル）
  */
 function scheduleAttendanceSyncAfterMemberEdit_() {
+  PropertiesService.getScriptProperties().deleteProperty(MEMBER_SYNC_DIGEST_KEY);
+}
+
+function memberSyncDigest_() {
+  var ss = getSpreadsheet_();
+  var master = ss.getSheetByName(CONFIG.SHEET.MASTER);
+  var changes = ss.getSheetByName(CHANGES_SHEET_NAME);
+  if (!master || !changes) throw new Error('同期に必要なシートがありません');
+  var masterRows = master.getRange(1, 1, Math.max(1, master.getLastRow()), 10).getDisplayValues()
+    .map(function(r) { return [r[0], r[1], r[2], r[3], r[4], r[8], r[9]]; });
+  var changeRows = changes.getRange(1, 1, Math.max(1, changes.getLastRow()), 8).getDisplayValues();
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, JSON.stringify([masterRows, changeRows])));
+}
+
+/** Poll input values even if an onEdit was missed or an edit came from an API. */
+function runPendingMemberSync_() {
   var props = PropertiesService.getScriptProperties();
-  var now = Date.now();
-  var last = Number(props.getProperty('MEMBER_EDIT_SYNC_TS') || 0);
-  if (now - last < MEMBER_EDIT_SYNC_THROTTLE_MS) return;
-  props.setProperty('MEMBER_EDIT_SYNC_TS', String(now));
-  syncAttendanceBooksAfterMemberChange_();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_TIMEOUT_MS)) return;
+  try {
+    SpreadsheetApp.flush();
+    var digest = memberSyncDigest_();
+    if (props.getProperty(MEMBER_SYNC_DIGEST_KEY) === digest) return;
+    ensureSheets_internal_({ rebuildLayout: false });
+    updateFromLog();
+    recomputeSummaryCore_();
+    updateSummary();
+    SpreadsheetApp.flush();
+    props.setProperty(MEMBER_SYNC_DIGEST_KEY, digest);
+    props.setProperty('MEMBER_SYNC_LAST_SUCCESS', new Date().toISOString());
+    props.deleteProperty('MEMBER_SYNC_LAST_ERROR');
+  } catch (err) {
+    props.setProperty('MEMBER_SYNC_LAST_ERROR', String(err).slice(0, 1000));
+    Logger.log('メンバー同期: ' + err);
+    throw err;
+  } finally {
+    lock.releaseLock();
+  }
 }
