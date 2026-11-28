@@ -113,6 +113,42 @@ function isWithdrawnEnrollmentStatus_(status) {
   return s === '退会' || s === '退會';
 }
 
+function memberNameKey_(name) {
+  return String(name || '').replace(/[\s\u3000]/g, '');
+}
+
+/** 復会は在籍に戻す。曜日・コースの空欄は、直前までの変更を残す。 */
+function effectiveEnrollmentStatus_(status) {
+  var s = String(status || '').replace(/[\s\u3000]/g, '');
+  if (s === '復会' || s === '在籍') return '在籍';
+  if (s === '休会') return '休会';
+  if (isWithdrawnEnrollmentStatus_(s)) return '退会';
+  return null;
+}
+
+function mergedChangesThroughMonth_(changes, year, month) {
+  var cutoff = year * 12 + month;
+  var ordered = [];
+  for (var i = 0; i < changes.length; i++) {
+    var ch = changes[i];
+    if (ch.applyYear * 12 + ch.applyMonth <= cutoff) ordered.push({ ch: ch, i: i });
+  }
+  ordered.sort(function(a, b) {
+    return a.ch.applyYear * 12 + a.ch.applyMonth - (b.ch.applyYear * 12 + b.ch.applyMonth) || a.i - b.i;
+  });
+  var result = {};
+  for (var j = 0; j < ordered.length; j++) {
+    var row = ordered[j].ch;
+    var state = result[row.studentId] || { regularDays: null, course: null, status: null };
+    if (row.regularDays !== null) state.regularDays = row.regularDays;
+    if (row.course) state.course = row.course;
+    var nextStatus = effectiveEnrollmentStatus_(row.status);
+    if (nextStatus) state.status = nextStatus;
+    result[row.studentId] = state;
+  }
+  return result;
+}
+
 /**
  * 指定月時点の生徒（在籍・休会・退会すべて）を合成して返す
  *
@@ -128,20 +164,7 @@ function buildEffectiveStudentsForMonth_(year, month) {
   var base    = loadMasterRecords_();
   var changes = loadScheduledChanges_();
 
-  // 生徒IDごとに「指定月以前で最新」の変更を抽出
-  var latestMap = {};
-  for (var i = 0; i < changes.length; i++) {
-    var ch = changes[i];
-    var isApplicable = ch.applyYear < year ||
-                       (ch.applyYear === year && ch.applyMonth <= month);
-    if (!isApplicable) continue;
-
-    var prev = latestMap[ch.studentId];
-    var isNewer = !prev ||
-                  ch.applyYear > prev.applyYear ||
-                  (ch.applyYear === prev.applyYear && ch.applyMonth > prev.applyMonth);
-    if (isNewer) latestMap[ch.studentId] = ch;
-  }
+  var latestMap = mergedChangesThroughMonth_(changes, year, month);
 
   var result = [];
 
@@ -248,20 +271,7 @@ function getEffectiveMemberStateForMonth_(studentId, year, month) {
     }
   }
 
-  var changes = loadScheduledChanges_();
-  var latestMap = {};
-  for (var j = 0; j < changes.length; j++) {
-    var ch = changes[j];
-    var isApplicable =
-      ch.applyYear < year || (ch.applyYear === year && ch.applyMonth <= month);
-    if (!isApplicable) continue;
-    var prev = latestMap[ch.studentId];
-    var isNewer =
-      !prev ||
-      ch.applyYear > prev.applyYear ||
-      (ch.applyYear === prev.applyYear && ch.applyMonth > prev.applyMonth);
-    if (isNewer) latestMap[ch.studentId] = ch;
-  }
+  var latestMap = mergedChangesThroughMonth_(loadScheduledChanges_(), year, month);
 
   var ch = latestMap[studentId];
   var course = st.course;
@@ -451,9 +461,9 @@ function initChangesSheet_() {
 
   // ── 在籍状況列（G列）にプルダウンを設定 ───────────────
   var statusRule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['在籍', '休会', '退会'], true)
+    .requireValueInList(['在籍', '休会', '復会', '退会'], true)
     .setAllowInvalid(false)
-    .setHelpText('在籍 / 休会 / 退会 から選択してください')
+    .setHelpText('在籍 / 休会 / 復会 / 退会。復会は直前までの曜日とコースを引き継ぎます。')
     .build();
   sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STATUS, maxRows, 1)
     .setDataValidation(statusRule);

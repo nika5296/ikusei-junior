@@ -10,6 +10,8 @@
 /** 一本化時に削除する既存トリガーのハンドラ名 */
 var AUTOMATION_TRIGGER_HANDLERS = [
   'onFormSubmit',
+  'onEditAuthorized_',
+  'runPendingMemberSync_',
   'morningBatch9am_',
   'morningBatch8am_',
   'dailyAttendanceAlert_',
@@ -17,9 +19,6 @@ var AUTOMATION_TRIGGER_HANDLERS = [
   'autoCreateNextMonths',
   'rosterDailyUpdate_'
 ];
-
-/** メンバー変更シート連続編集時の名簿同期間隔（ミリ秒） */
-var MEMBER_EDIT_SYNC_THROTTLE_MS = 90000;
 
 /**
  * 推奨: 自動化用トリガーを一式で登録し直す（既存の上記ハンドラは削除してから再作成）
@@ -64,6 +63,11 @@ function installScheduledAutomationTriggersHeadless_() {
     .onEdit()
     .create();
 
+  ScriptApp.newTrigger('runPendingMemberSync_')
+    .timeBased()
+    .everyMinutes(5)
+    .create();
+
   return listAutomationTriggers_();
 }
 
@@ -80,7 +84,7 @@ function installScheduledAutomationTriggers_() {
         '今月・来月・再来月の名簿が無ければ作成し、全体を更新します。\n' +
         '未入力メールは送りません。\n\n' +
         '【メンバー変更予定・新規入会】\n' +
-        '編集後、今月〜再来月の名簿を同期します（約90秒に1回まで）。'
+        '編集を検知し、5分ごとに名簿と振替残を同期します。'
     );
   } catch (uiErr) {
     Logger.log(uiErr);
@@ -185,10 +189,49 @@ function refreshAttendance_() {
  * メンバー変更予定シートの編集に反応（連打時はスロットル）
  */
 function scheduleAttendanceSyncAfterMemberEdit_() {
+  PropertiesService.getScriptProperties().deleteProperty('MEMBER_SYNC_DIGEST_V2');
+}
+
+function memberSyncDigest_() {
+  var ss = getSpreadsheet_();
+  var master = ss.getSheetByName(CONFIG.SHEET.MASTER);
+  var changes = ss.getSheetByName(CHANGES_SHEET_NAME);
+  if (!master || !changes) throw new Error('同期に必要なシートがありません');
+  var masterValues = master.getRange(1, 1, Math.max(1, master.getLastRow()), 10).getDisplayValues();
+  var masterRows = [];
+  for (var i = 0; i < masterValues.length; i++) {
+    var r = masterValues[i];
+    masterRows.push([r[0], r[1], r[2], r[3], r[4], r[8], r[9]]);
+  }
+  var changeRows = changes.getRange(1, 1, Math.max(1, changes.getLastRow()), 8).getDisplayValues();
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    JSON.stringify([masterRows, changeRows])
+  );
+  return Utilities.base64EncodeWebSafe(digest);
+}
+
+/** メンバー変更があるときだけ、未処理フォームの取り込みと振替残・名簿の更新を行う。 */
+function runPendingMemberSync_(force) {
   var props = PropertiesService.getScriptProperties();
-  var now = Date.now();
-  var last = Number(props.getProperty('MEMBER_EDIT_SYNC_TS') || 0);
-  if (now - last < MEMBER_EDIT_SYNC_THROTTLE_MS) return;
-  props.setProperty('MEMBER_EDIT_SYNC_TS', String(now));
-  syncAttendanceBooksAfterMemberChange_();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_TIMEOUT_MS)) return 'locked';
+  try {
+    SpreadsheetApp.flush();
+    var digest = memberSyncDigest_();
+    if (!force && props.getProperty('MEMBER_SYNC_DIGEST_V2') === digest) return 'unchanged';
+    backfillUnprocessedFormRowsCore_();
+    refreshAttendanceCore_();
+    SpreadsheetApp.flush();
+    props.setProperty('MEMBER_SYNC_DIGEST_V2', digest);
+    props.setProperty('MEMBER_SYNC_LAST_SUCCESS', new Date().toISOString());
+    props.deleteProperty('MEMBER_SYNC_LAST_ERROR');
+    return 'synced';
+  } catch (err) {
+    props.setProperty('MEMBER_SYNC_LAST_ERROR', String(err).slice(0, 1000));
+    Logger.log('メンバー同期: ' + err);
+    throw err;
+  } finally {
+    lock.releaseLock();
+  }
 }

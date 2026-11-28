@@ -387,6 +387,15 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
 
   var logSh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
   var newRows = [];
+  var priorFormIds = {};
+  if (logSh && logSh.getLastRow() > 1) {
+    var prior = logSh.getRange(2, 1, logSh.getLastRow() - 1, CONFIG.LOG_COL.SOURCE_FORM_ROW).getValues();
+    for (var p = 0; p < prior.length; p++) {
+      if (String(prior[p][CONFIG.LOG_COL.SOURCE_FORM_ROW - 1]) === String(row)) {
+        priorFormIds[String(prior[p][CONFIG.LOG_COL.STUDENT_ID - 1])] = true;
+      }
+    }
+  }
 
   // ステータス優先度（数値が高いほど優先）
   var STATUS_PRIORITY = { 'MAKEUP': 3, 'PRESENT': 2, 'ABSENT': 1 };
@@ -419,6 +428,7 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
       continue;
     }
     processedIds[st.studentId] = true;
+    if (priorFormIds[st.studentId]) continue;
 
     var rawStatus = rowValues[colIdx];
     var internal = toInternalStatus_(rawStatus);
@@ -456,7 +466,7 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // ② 非レギュラー生徒で「出席」と入力されていた場合 → 振替出席として記録
   for (var j = 0; j < activeStudents.length; j++) {
     var mst = activeStudents[j];
-    if (processedIds[mst.studentId]) continue;
+    if (processedIds[mst.studentId] || priorFormIds[mst.studentId]) continue;
 
     var mColIdx = findStudentColumnInFormHeaders_(headerToIndex, mst.name);
     if (mColIdx === undefined) continue;
@@ -490,7 +500,7 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // ③ 退会者: 空欄・欠席は記録しない。明示の「出席／振替出席」のみ振替出席として記録（残振替消化の特例）
   for (var w = 0; w < withdrawnStudents.length; w++) {
     var wst = withdrawnStudents[w];
-    if (processedIds[wst.studentId]) continue;
+    if (processedIds[wst.studentId] || priorFormIds[wst.studentId]) continue;
 
     var wColIdx = findStudentColumnInFormHeaders_(headerToIndex, wst.name);
     if (wColIdx === undefined) continue;
@@ -538,6 +548,10 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
     logErrorToSheet_('氏名照合警告', '行' + row + ' ' + warnParts.join(' | '));
   }
 
+  if (newRows.length === 0 && Object.keys(priorFormIds).length) {
+    if (!skipRecompute) refreshAttendanceCore_({ year: lessonYear, month: lessonMonth });
+    return;
+  }
   if (newRows.length === 0) {
     throw new Error(
       '出欠ログに書き込める生徒がありません。該当曜日の生徒について、列見出しがマスタの「氏名」と一致するか確認してください（「生徒名 [氏名]」形式は可）。行: ' +

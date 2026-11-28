@@ -4,50 +4,59 @@
 
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
-  // メニューは日常運用と、再設定で触るものだけ表示する。
-  ui.createMenu('育成出欠V1')
-
-    .addItem('🚀 一括更新（全処理）', 'runAllUpdates_')
+  ui.createMenu('育成出欠')
+    .addItem('今すぐ同期', 'syncFromMenu_')
+    .addItem('新規入会受付を開く', 'openEnrollmentFromMenu_')
+    .addItem('メンバー変更予定を開く', 'openMemberChangesFromMenu_')
+    .addItem('同期状況を確認', 'showSyncStatusFromMenu_')
     .addSeparator()
-
-    .addSubMenu(ui.createMenu('📋 月別出欠名簿')
-      .addItem('今月・来月・再来月の名簿シートを確認/作成', 'ensureSheets')
-      .addItem('名簿をログから更新（全月）', 'updateFromLog')
-      .addItem('集計を更新（全月）', 'updateSummary')
-      .addItem('未入力セルを薄赤にする（当月）', 'checkMissing')
-      .addSeparator()
-      .addItem('今月の名簿シートを再作成', 'recreateCurrentMonthRoster_')
-      .addItem('全月の名簿の体裁を修復', 'rebuildAllRosterLayouts')
-    )
-
-    .addSeparator()
-    .addSubMenu(ui.createMenu('👤 生徒管理')
-      .addItem('未処理の入会申込を一括処理', 'processAllPendingEnrollments_')
-      .addItem('同名の余剰行を削除（番号は維持）', 'cleanupDuplicateMasterNames_')
-      .addItem('viewToken未発行のみ埋める（既存は変更しない）', 'fillMissingViewTokensMenu_')
-      .addItem('兄弟列を用意（船山・山下が2人なら相互登録）', 'seedKnownSiblingPairsMenu_')
-      .addItem('氏名プルダウンをマスタの最新状態に更新', 'refreshNameDropdown_')
-      .addItem('生徒IDを氏名から一括補完（未入力行）', 'fillChangeSheetNames_')
-    )
-
-    .addSeparator()
-    .addSubMenu(ui.createMenu('🛠 管理・保守')
-      .addItem('不足シートを追加（既存データを保持）', 'repairMissingSheets_')
-      .addSeparator()
-      .addItem('閲覧トークンを再生成（選択行のみ）', 'regenerateTokensForSelection_')
-      .addItem('URLリストの不足分だけ追加（既存URLは変更しない）', 'exportStudentUrls_')
-      .addItem('GASのWebアプリURL（…/exec）を設定シートに登録', 'syncDeployedWebAppUrlToSettingsSheet_')
-      .addItem('URLリストの閲覧URLを現在の…/execに差し替え（token維持）', 'repairUrlListBaseUrlToCurrentDeploy_')
-      .addSeparator()
-      .addItem('振替残を再計算して名簿へ反映', 'refreshAttendance_')
-      .addItem('フォーム回答の全行を再処理（ログ再構築）', 'reprocessAllFormRows_')
-      .addItem('フォーム回答の最終行を再処理', 'reprocessLastFormRow_')
-      .addItem('未処理のフォーム回答を名簿へ取り込む', 'backfillUnprocessedFormRows_')
-      .addSeparator()
-      .addItem('自動化トリガーを登録（推奨・一式）', 'installScheduledAutomationTriggers_')
-    )
-
+    .addSubMenu(ui.createMenu('管理者向け')
+      .addItem('自動化トリガーを再登録', 'registerAutomationFromMenu_'))
     .addToUi();
+}
+
+function syncFromMenu_() {
+  runPendingMemberSync_(true);
+  showSyncStatusFromMenu_();
+}
+
+function openEnrollmentFromMenu_() {
+  openAttendanceSheetFromMenu_(NEW_ENROLLMENT_SHEET_NAME);
+}
+
+function openMemberChangesFromMenu_() {
+  openAttendanceSheetFromMenu_(CHANGES_SHEET_NAME);
+}
+
+function openAttendanceSheetFromMenu_(name) {
+  var sh = getSpreadsheet_().getSheetByName(name);
+  if (!sh) {
+    SpreadsheetApp.getUi().alert('対象シートが見つかりません。');
+    return;
+  }
+  sh.getParent().setActiveSheet(sh);
+}
+
+function showSyncStatusFromMenu_() {
+  var props = PropertiesService.getScriptProperties();
+  var stamp = props.getProperty('MEMBER_SYNC_LAST_SUCCESS');
+  var error = props.getProperty('MEMBER_SYNC_LAST_ERROR');
+  var success = stamp ? Utilities.formatDate(new Date(stamp), CONFIG.TIMEZONE, 'yyyy/MM/dd HH:mm:ss') : '未記録';
+  var status = error
+    ? 'エラーあり（Apps Scriptの実行履歴を確認）'
+    : props.getProperty('MEMBER_SYNC_DIGEST_V2')
+      ? '前回のメンバー同期は成功'
+      : '同期待ち';
+  SpreadsheetApp.getUi().alert('メンバー同期状況\n\n最終成功日時: ' + success + '\n状態: ' + status);
+}
+
+function registerAutomationFromMenu_() {
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('確認', '自動化トリガーを再登録します。通常運用では不要です。実行しますか？', ui.ButtonSet.YES_NO) !== ui.Button.YES) {
+    return;
+  }
+  installScheduledAutomationTriggersHeadless_();
+  ui.alert('自動化トリガーを登録しました。未入力メールは送りません。');
 }
 
 /**
