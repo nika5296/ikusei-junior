@@ -13,3 +13,17 @@
 ## Operator menu
 
 Expose only manual sync, open new enrollment, open member changes, sync status, and administrator-only-in-intent trigger registration (confirmation required; not an access-control boundary). Do not expose reset, token regeneration, bulk URL rewrite, full log rebuild, or destructive roster recreation. The manual sync entry must invoke the same production-validated sync pipeline including sibling sharing and pending form recovery; do not deploy this branch before those are integrated. Keep maintenance helpers in source until their callers are audited. Existing operation panel is not created or changed by this menu migration.
+
+## Authenticated production source export
+
+On the existing Windows/Cursor checkout, install the official clasp CLI if absent and authorize it locally using the correct Google account. Use clasp 3.x commands (check `clasp --version`). The repository's .clasp.json points at the inspected production project. Run:
+
+```powershell
+npm install -g @google/clasp
+clasp login
+node tools/pull-production.cjs
+````
+
+The script pulls into a newly created directory outside the repository, records deployment/version inventory and file SHA-256 hashes, and requires the production sibling module. It never changes GAS. Do not copy credentials, private snapshots or unsanitized production code into the public repository. Capture triggers from the production project UI separately. Review exact live source against the branch, integrate the production-only functions and preserve effective balance semantics before any push. A local authorization is required; do not share OAuth tokens in chat. Do not execute `clasp push` from the current unmerged fix branch.
+
+After staging tests and the documented migration safety gate, use `clasp show-file-status`, `clasp push`, `clasp create-version "SSOT migration"`, and `clasp create-deployment --deploymentId EXISTING_DEPLOYMENT_ID --versionNumber NEW_VERSION` from the verified integrated checkout. Never create a replacement public deployment ID. Verify trigger behavior and existing URL responses afterward.
