@@ -9,3 +9,7 @@
 - Run syntax and regression checks; then test the full form → ledger → roster / pink-cell / parent view path in an isolated copy. No test form submissions in production.
 - On failure, roll back code/version and restore only verified affected data, retaining legitimate new submissions.
 - After deployment, register only the intended triggers and verify their execution. The GAS deployment URL must not change.
+
+## Operator menu
+
+Expose only manual sync, open new enrollment, open member changes, sync status, and administrator-only-in-intent trigger registration (confirmation required; not an access-control boundary). Do not expose reset, token regeneration, bulk URL rewrite, full log rebuild, or destructive roster recreation. The manual sync entry must invoke the same production-validated sync pipeline including sibling sharing and pending form recovery; do not deploy this branch before those are integrated. Keep maintenance helpers in source until their callers are audited. Existing operation panel is not created or changed by this menu migration.
