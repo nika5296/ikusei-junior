@@ -296,7 +296,8 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   if (!skipRecompute) {
     // onFormSubmit and reprocessLastFormRow_ already hold the script lock.
     recomputeSummaryCore_();
-    updateFromLog();
+    updateFromLog(lessonYear, lessonMonth);
+    SpreadsheetApp.flush();
     updateSummary();
   }
 }

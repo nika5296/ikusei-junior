@@ -499,6 +499,16 @@ function isRosterMakeupYellowCfRule_(rule, fc, lastDateCol) {
  * @param {number} year
  * @param {number} month
  */
+/** Single display rule used by form sync and daily missing-attendance checks.
+ * No email side effects. Keep the existing JST today-inclusive cutoff.
+ */
+function rosterAttendanceBackground_(value, isRegular, isDue) {
+  if (value === '振') return ROSTER.COLOR.LIGHT_YELLOW;
+  if (value === '休' || !isRegular) return ROSTER.COLOR.GRAY;
+  if (value === '' && isDue) return ROSTER.COLOR.LIGHT_RED;
+  return ROSTER.COLOR.WHITE;
+}
+
 function applyBackground(sheet, year, month) {
   var students = sortStudents_(getStudentsForMonth_(year, month));
   var dates = getLessonDates(year, month);
@@ -507,6 +517,8 @@ function applyBackground(sheet, year, month) {
   if (students.length === 0 || dates.length === 0) return;
 
   var valueMatrix = sheet.getRange(4, fc + 1, students.length, dates.length).getValues();
+  var jst = getNowJST_();
+  var today = new Date(jst.year, jst.month - 1, jst.day);
 
   // 全学生 × 全日付 の背景色を配列で一括構築し、1回のAPI呼び出しで設定
   // 休会中の生徒は全セルをグレー（在籍はしているが出席不可）
@@ -515,12 +527,9 @@ function applyBackground(sheet, year, month) {
     var isOnLeave = st.enrollmentStatus === '休会';
     return dates.map(function(date, di) {
       var cellVal = String(valueMatrix[si][di] || '').trim();
-      if (cellVal === '振') return ROSTER.COLOR.LIGHT_YELLOW;
-      if (isOnLeave) return ROSTER.COLOR.GRAY;
-      var wd = weekdayOfDate_(date);
-      return arrayContainsWeekday_(st.regularWeekdays, wd)
-        ? ROSTER.COLOR.WHITE
-        : ROSTER.COLOR.GRAY;
+      var isRegular = !isOnLeave && arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(date));
+      var dateOnly = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      return rosterAttendanceBackground_(cellVal, isRegular, dateOnly <= today);
     });
   });
 
@@ -536,7 +545,7 @@ function applyBackground(sheet, year, month) {
  * 出欠ログ全体を読み込み、各月の名簿シートを最新状態に更新する
  * 同一生徒×同一日付に複数エントリがある場合は最新タイムスタンプを優先する
  */
-function updateFromLog() {
+function updateFromLog(targetYear, targetMonth) {
   var ss = getSpreadsheet_();
   var logSh = ss.getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
   if (!logSh || logSh.getLastRow() < 2) return;
@@ -581,8 +590,10 @@ function updateFromLog() {
     monthSet[mKey] = true;
   });
 
-  // 各月の名簿シートを更新
-  Object.keys(monthSet).forEach(function(mKey) {
+  // A form submission only needs to repaint the month of its lesson date.
+  // With no arguments, keep the full reconciliation path for daily/manual jobs.
+  var monthKeys = targetYear && targetMonth ? [targetYear + '_' + targetMonth] : Object.keys(monthSet);
+  monthKeys.forEach(function(mKey) {
     var parts = mKey.split('_');
     var year  = Number(parts[0]);
     var month = Number(parts[1]);
@@ -590,9 +601,10 @@ function updateFromLog() {
     var sheet = ss.getSheetByName(sheetName);
     if (!sheet || !prepareRosterForPositionalWrite_(sheet, year, month)) return;
 
-    // ログ反映前に必ずレギュラー枠の背景を確定（振セルは applyBackground 内で黄を維持）
-    applyBackground(sheet, year, month);
     updateSheetFromLogMap_(sheet, year, month, latestMap);
+    // Re-evaluate all colors after the latest cell values are written.
+    // Remaining missing cells stay pink; resolved cells are cleared immediately.
+    applyBackground(sheet, year, month);
     ensureRosterMakeupConditionalFormat_(sheet, year, month);
   });
 }
@@ -928,7 +940,7 @@ function checkMissing() {
   var ss  = getSpreadsheet_();
   var sheetName = getRosterSheetName_(jst.year, jst.month);
   var sheet = ss.getSheetByName(sheetName);
-  if (!sheet) return false;
+  if (!sheet || !prepareRosterForPositionalWrite_(sheet, jst.year, jst.month)) return false;
 
   var students = sortStudents_(getStudentsForMonth_(jst.year, jst.month));
   var dates    = getLessonDates(jst.year, jst.month);
@@ -961,23 +973,15 @@ function checkMissing() {
       var isRegular = !isLeave &&
                       arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(dates[d]));
 
-      if (val === '振') {
-        // 振替出席（非レギュラー日含む）→ 薄黄を最優先（レギュラー外グレーに上書きしない）
-        rowBGs.push(ROSTER.COLOR.LIGHT_YELLOW);
-      } else if (!isRegular) {
-        rowBGs.push(ROSTER.COLOR.GRAY);
-      } else if (val === '' && dateOnly <= today) {
-        // 過去の未入力 → ピンクでアラート
-        rowBGs.push(ROSTER.COLOR.LIGHT_RED);
+      var bg = rosterAttendanceBackground_(val, isRegular, dateOnly <= today);
+      rowBGs.push(bg);
+      if (bg === ROSTER.COLOR.LIGHT_RED) {
         missingList.push({
           name: st.name,
           date: (dates[d].getMonth() + 1) + '/' + dates[d].getDate(),
-          day:  weekdayOfDate_(dates[d]),
+          day: weekdayOfDate_(dates[d]),
           iso: formatDateIso_(dateOnly)
         });
-      } else {
-        // 出席・欠席・未来の空白 → 白
-        rowBGs.push(ROSTER.COLOR.WHITE);
       }
     }
     newBGs.push(rowBGs);
