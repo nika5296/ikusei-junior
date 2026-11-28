@@ -843,6 +843,12 @@ function buildMemo_(sheet, year, month, numStudents) {
             (beforeTxt ? ' ' + beforeTxt + ' → 退会' : '') +
             suffix
         );
+      } else if (String(ch.status || '').trim() === '復会' ||
+          (effectiveEnrollmentStatus_(ch.status) === '在籍' && beforeState && beforeState.enrollmentStatus === '休会')) {
+        var resumedCourse = ch.course || (beforeState && beforeState.course) || '';
+        var resumedDays = ch.regularDays !== null ? ch.regularDays : (beforeState && beforeState.regularWeekdays) || [];
+        var resumedTxt = formatMemoCourseDaysLine_(resumedCourse, resumedDays);
+        memoLines.push('● 復会: ' + ch.name + (resumedTxt ? ' ' + resumedTxt : '') + suffix);
       } else if (String(ch.status || '').trim() === '休会') {
         memoLines.push(
           '▲ 休会: ' +

@@ -179,7 +179,9 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // （マスタ直読みだと入会月前・変更予定未反映のため、未入会者が空白→欠席と誤計上される）
   var lessonYear = lessonDate.getFullYear();
   var lessonMonth = lessonDate.getMonth() + 1;
-  var activeStudents = getStudentsForMonth_(lessonYear, lessonMonth);
+  // On-leave students remain visible in the roster but must not accrue credits
+  // from blank form answers, or consume makeup credits during their leave.
+  var activeStudents = getStudentsForMonth_(lessonYear, lessonMonth).filter(isAttendanceActiveMember_);
   var targets = findStudentsForClassWeekday_(activeStudents, classWeekday);
 
   var logSh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);

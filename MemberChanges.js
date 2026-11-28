@@ -8,6 +8,7 @@
  *   - 翌月からコース変更（週1→週2、曜日変更など）
  *   - 月途中での新規入会（次月分から名簿に反映）
  *   - 休会（名簿に残るが全セルグレー・人数には含む）
+ *   - 復会（既存IDのまま在籍に戻す。曜日・コースは変更がなければ引き継ぐ）
  *   - 退会（名簿から完全に非表示）
  */
 
@@ -20,7 +21,7 @@ var CHANGES_COL = {
   APPLY_MONTH:  4, // 適用年月（YYYY/M 例: 2026/5）
   REGULAR_DAYS: 5, // レギュラー曜日（新）カンマ区切り。空欄=変更なし
   COURSE:       6, // コース（新）空欄=変更なし
-  STATUS:       7, // 在籍状況: 在籍 / 休会 / 退会
+  STATUS:       7, // 在籍状況: 在籍 / 休会 / 復会 / 退会
   NOTE:         8  // メモ
 };
 
@@ -147,6 +148,18 @@ function memberNameIndex_(master) {
 /** Apply changes in chronological order, with later rows winning in the same month.
  * Blank fields retain the last effective value, not the original master value.
  */
+function effectiveEnrollmentStatus_(status) {
+  var s = String(status || '').replace(/[\s\u3000]/g, '');
+  if (s === '復会' || s === '在籍') return '在籍';
+  if (s === '休会') return '休会';
+  if (isWithdrawnEnrollmentStatus_(s)) return '退会';
+  return null;
+}
+
+function isAttendanceActiveMember_(student) {
+  return student.enrollmentStatus === '在籍';
+}
+
 function mergedChangesThroughMonth_(changes, year, month) {
   var cutoff = year * 12 + month;
   var ordered = changes.map(function(ch, i) { return { ch: ch, i: i }; })
@@ -160,7 +173,8 @@ function mergedChangesThroughMonth_(changes, year, month) {
     var state = result[ch.studentId] || { regularDays: null, course: null, status: null };
     if (ch.regularDays !== null) state.regularDays = ch.regularDays;
     if (ch.course) state.course = ch.course;
-    if (ch.status) state.status = ch.status;
+    var nextStatus = effectiveEnrollmentStatus_(ch.status);
+    if (nextStatus) state.status = nextStatus;
     result[ch.studentId] = state;
   });
   return result;
@@ -411,10 +425,10 @@ function initChangesSheet_() {
   // ※ 生徒IDは空欄にすることでシステム処理から除外される
   var exampleRows = [
     ['', '', '← 名前をプルダウンで選ぶと生徒IDが自動入力されます', '例: 2026/6',
-     '例: 月,木', '例: 週2', '在籍/休会/退会', '★ 2〜6行目は入力例です（処理されません）'],
+     '例: 月,木', '例: 週2', '在籍/休会/復会/退会', '★ 2〜6行目は入力例です（処理されません）'],
     ['', '', '山田太郎', '2026/6', '月,木', '週2', '在籍', 'コース変更（週1→週2）'],
-    ['', '', '新入生 花子', '2026/6', '火', '週1', '在籍', '新規入会（マスタ未登録でもOK）'],
-    ['', '', '鈴木次郎', '2026/6', '', '', '休会', '6月のみ休会。曜日は変更なし'],
+    ['', '', '鈴木次郎', '2026/7', '', '', '復会', '復会。休会前の曜日・コースを引き継ぐ'],
+    ['', '', '鈴木次郎', '2026/6', '', '', '休会', '6月から休会。復会時は別の行で復会を登録'],
     ['', '', '佐藤三郎', '2026/7', '', '', '退会', '7月から退会・名簿に表示されなくなる']
   ];
   sh.getRange(2, 1, exampleRows.length, headers.length).setValues(exampleRows);
@@ -441,14 +455,7 @@ function initChangesSheet_() {
   // ── 氏名列（C列）にプルダウンを設定 ───────────────────
   setNameDropdown_(sh);
 
-  // ── 在籍状況列（G列）にプルダウンを設定 ───────────────
-  var statusRule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['在籍', '休会', '退会'], true)
-    .setAllowInvalid(false)
-    .setHelpText('在籍 / 休会 / 退会 から選択してください')
-    .build();
-  sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STATUS, maxRows, 1)
-    .setDataValidation(statusRule);
+  // 在籍状況のプルダウンも setNameDropdown_ で更新済み。
 
   // ── 列幅 ──────────────────────────────────────────────
   sh.setColumnWidth(1, 75);   // 変更ID
@@ -469,7 +476,7 @@ function initChangesSheet_() {
     '【使い方】\n' +
     '① C列（氏名）のプルダウンで生徒を選ぶ\n' +
     '  → B列（生徒ID）が自動で入力されます\n' +
-    '② 在籍状況が「新規入会」の場合は C列に直接名前を入力（プルダウン外もOK）\n' +
+    '② 休会・復会は別々の行に登録。新規入会は新規入会受付から登録\n' +
     '③ D列に適用年月を入力（例: 2026/6）\n' +
     '④ 空欄の列は変更なし\n\n' +
     '2〜6行目は入力例です。削除しても構いません。\n\n' +
@@ -501,6 +508,12 @@ function setNameDropdown_(sh) {
   var maxRows = sh.getMaxRows() - CHANGES_DATA_START_ROW + 1;
   sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.NAME, maxRows, 1)
     .setDataValidation(rule);
+  var statusRule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['在籍', '休会', '復会', '退会'], true)
+    .setAllowInvalid(false)
+    .setHelpText('復会は休会前の曜日・コースを引き継ぎます。変更があれば別途入力してください。')
+    .build();
+  sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STATUS, maxRows, 1).setDataValidation(statusRule);
 }
 
 // =============================================
