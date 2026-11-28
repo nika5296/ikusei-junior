@@ -15,7 +15,7 @@ function onOpen() {
       .addItem('今月・来月・再来月の名簿シートを確認/作成', 'ensureSheets')
       .addItem('名簿をログから更新（全月）', 'updateFromLog')
       .addItem('集計を更新（全月）', 'updateSummary')
-      .addItem('未入力チェック・アラート（当月）', 'checkMissing')
+      .addItem('未入力表示を更新（当月）', 'checkMissing')
       .addSeparator()
       .addItem('今月の名簿シートを再作成', 'recreateCurrentMonthRoster_')
     )
@@ -185,7 +185,7 @@ function buildSettingsTemplate_() {
   return [
     ['キー', '値', '説明'],
     [k.RESERVATION_URL, 'https://reserva.be/kamakuragreen', '保護者向け「振替予約」ボタンの遷移先'],
-    [k.ALERT_EMAIL, 'vnika0305@gmail.com', '未入力アラートの送信先'],
+    [k.ALERT_EMAIL, '', '廃止済み（未入力メールは送信しない）'],
     [k.ATTENDANCE_FORM_URL, CONFIG.DEFAULT_ATTENDANCE_FORM_URL, '未入力アラート本文に載せる育成クラス出欠フォームのURL'],
     [k.TIMEZONE, CONFIG.TIMEZONE, '日付・曜日判定の基準'],
     [k.SKIP_ALERT_DATES, '', 'カンマ区切り yyyy-MM-dd。学校都合で実施なしの日はここに入れると前日アラートを抑止'],
@@ -324,6 +324,5 @@ function installDailyTrigger7am_() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  ScriptApp.newTrigger('dailyAttendanceAlert_').timeBased().atHour(9).everyDays(1).inTimezone(CONFIG.TIMEZONE).create();
-  SpreadsheetApp.getUi().alert('毎朝9時の「フォーム未入力アラート」トリガーを登録しました（' + CONFIG.TIMEZONE + '）。');
+  SpreadsheetApp.getUi().alert('旧メール通知トリガーを解除しました。');
 }

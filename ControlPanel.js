@@ -52,7 +52,7 @@ var PANEL_BUTTONS = [
   {
     key:   'MISSING',
     label: '🔔  未入力チェック・アラート',
-    desc:  '過去の未入力セルをハイライトし、メール通知を送信します',
+    desc:  '過去の未入力セルをハイライトします（メールなし）',
     func:  'checkMissing',
     color: '#d9ead3'
   },

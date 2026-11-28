@@ -940,109 +940,15 @@ function buildMemo_(sheet, year, month, numStudents) {
 
 /**
  * 当月の名簿を走査し、今日以前の未入力セルに薄赤を設定する。
- * メールは「前日（日本時間のカレンダー）のレギュラー枠で未入力の行」があるときのみ送る。
- * @returns {boolean} 名簿ベースの未入力メールを送ったら true
+ * 表示のみ更新する。メールは送信しない。
  */
 function checkMissing() {
   var jst = getNowJST_();
-  var ss  = getSpreadsheet_();
-  var sheetName = getRosterSheetName_(jst.year, jst.month);
-  var sheet = ss.getSheetByName(sheetName);
-  if (!sheet || !prepareRosterForPositionalWrite_(sheet, jst.year, jst.month)) return false;
-
-  var students = sortStudents_(getStudentsForMonth_(jst.year, jst.month));
-  var dates    = getLessonDates(jst.year, jst.month);
-  var fc       = ROSTER.FIXED_COLS;
-
-  if (students.length === 0 || dates.length === 0) return false;
-
-  var today = new Date(jst.year, jst.month - 1, jst.day);
-  today.setHours(0, 0, 0, 0);
-  var yesterday = new Date(today.getTime());
-  yesterday.setDate(yesterday.getDate() - 1);
-  var yesterdayIso = formatDateIso_(yesterday);
-
-  var numRows = students.length;
-  var numCols = dates.length;
-
-  var values  = sheet.getRange(4, fc + 1, numRows, numCols).getValues();
-  var newBGs  = [];
-  var missingList = [];
-
-  for (var s = 0; s < numRows; s++) {
-    var st     = students[s];
-    var isLeave = (st.enrollmentStatus === '休会');
-    var rowBGs  = [];
-
-    for (var d = 0; d < numCols; d++) {
-      var val      = String(values[s][d] || '').trim();
-      var dateOnly = new Date(dates[d].getFullYear(), dates[d].getMonth(), dates[d].getDate());
-      // 背景色ではなくレギュラー曜日で判定（過去の色設定に依存しない）
-      var isRegular = !isLeave &&
-                      arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(dates[d]));
-
-      var bg = rosterAttendanceBackground_(val, isRegular, dateOnly <= today, isLeave);
-      rowBGs.push(bg);
-      if (bg === ROSTER.COLOR.LIGHT_RED) {
-        missingList.push({
-          name: st.name,
-          date: (dates[d].getMonth() + 1) + '/' + dates[d].getDate(),
-          day: weekdayOfDate_(dates[d]),
-          iso: formatDateIso_(dateOnly)
-        });
-      }
-    }
-    newBGs.push(rowBGs);
-  }
-
-  sheet.getRange(4, fc + 1, numRows, numCols).setBackgrounds(newBGs);
-
-  // メールは「前日」の未入力のみ（当日以前の色付けは上で維持）
-  var mailTargets = missingList.filter(function(m) {
-    return m.iso === yesterdayIso;
-  });
-
-  var mailSent = false;
-  if (mailTargets.length > 0) {
-    var email = String(getSetting_(CONFIG.SETTINGS_KEYS.ALERT_EMAIL, '') || '').trim();
-    if (email) {
-      var lines = mailTargets.map(function(m) {
-        return '  ・' + m.name + '  ' + m.date + '(' + m.day + '曜)';
-      }).join('\n');
-      var formUrl = getAttendanceFormUrl_();
-      try {
-        MailApp.sendEmail({
-          to: email,
-          subject:
-            '【育成クラス出欠名簿】前日（' +
-            yesterdayIso +
-            '）の未入力 ' +
-            mailTargets.length +
-            '件',
-          body:
-            '前日（' +
-            yesterdayIso +
-            '）のレギュラー枠で、名簿上まだ出欠が未入力の行があります。\n\n' +
-            lines +
-            '\n\nスプレッドシートを開き、出欠を入力してください。\n' +
-            '（過去日の未入力は名簿で色表示されますが、メールは前日分のみです）\n\n' +
-            '【育成クラス出欠フォーム（記入はこちら）】\n' +
-            formUrl +
-            '\n'
-        });
-        var notifSh = ss.getSheetByName(CONFIG.SHEET.NOTIFICATIONS);
-        if (notifSh) {
-          notifSh.appendRow([new Date(), '名簿_未入力アラート（前日のみ）', mailTargets.length + '件', 'SENT']);
-        }
-        mailSent = true;
-      } catch (err) {
-        Logger.log('checkMissing メール送信エラー: ' + err.message);
-      }
-    }
-  }
-
-  Logger.log('未入力チェック完了: 全未入力 ' + missingList.length + '件 / 前日メール対象 ' + mailTargets.length + '件');
-  return mailSent;
+  var sheet = getSpreadsheet_().getSheetByName(getRosterSheetName_(jst.year, jst.month));
+  if (!sheet || !prepareRosterForPositionalWrite_(sheet, jst.year, jst.month)) return;
+  applyBackground(sheet, jst.year, jst.month);
+  updateSummaryForSheet_(sheet, jst.year, jst.month);
+  Logger.log('未入力表示を更新（メール送信なし）');
 }
 
 // =============================================

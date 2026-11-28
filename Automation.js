@@ -3,7 +3,7 @@
  *
  * installScheduledAutomationTriggers_ を1回実行すると次が登録されます:
  *   - フォーム送信時 → onFormSubmit（ログ・集計シート・名簿・名簿集計列）
- *   - 毎朝9時（東京）→ morningBatch9am_（月末の翌月シート作成・ログ反映・集計・前日未入力メール）
+ *   - 毎朝9時（東京）→ morningBatch9am_（月末の翌月シート作成・ログ反映・集計・未入力表示）
  */
 
 /** 一本化時に削除する既存トリガーのハンドラ名（手動で別用途に付けた同名は消えます） */
@@ -58,7 +58,7 @@ function installScheduledAutomationTriggers_() {
       '【フォーム送信のたび】\n' +
       '出欠ログ → 集計シート（振替残など）→ 各月名簿へ反映 → 名簿の欠席・振替列も更新\n\n' +
       '【毎朝9時】\n' +
-      '（期末のみ）翌月名簿シート作成 → ログを名簿へ → 集計更新 → 前日の名簿未入力があればメール（名簿で送らない場合のみフォーム未回答アラート）\n\n' +
+      '（期末のみ）翌月名簿シート作成 → ログを名簿へ → 集計更新 → 未入力表示更新（メールなし）\n\n' +
       '【メンバー変更予定・新規入会】\n' +
       '入力変更を検知し、5分ごとに名簿を同期します（失敗時・連続入力時も再試行）。\n\n' +
       '※旧「毎朝7時・8時」トリガーは削除済みです。再登録が必要なら本メニューを再実行してください。'
@@ -78,10 +78,7 @@ function morningBatch9am_() {
     updateFromLog();
     recomputeSummaryCore_();
     updateSummary();
-    var rosterMailSent = checkMissing();
-    if (!rosterMailSent) {
-      dailyAttendanceAlert_();
-    }
+    checkMissing();
   } catch (err) {
     Logger.log('morningBatch9am_: ' + err);
     try {
