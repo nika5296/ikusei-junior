@@ -4,72 +4,46 @@
 
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
+  // メニューは日常運用と、再設定で触るものだけ表示する。
   ui.createMenu('育成出欠V1')
 
-    // ── 一括更新（最上位に配置）──────────────────────────
     .addItem('🚀 一括更新（全処理）', 'runAllUpdates_')
     .addSeparator()
 
-    // ── 月別出欠名簿 ──────────────────────────────────────
     .addSubMenu(ui.createMenu('📋 月別出欠名簿')
       .addItem('今月・来月・再来月の名簿シートを確認/作成', 'ensureSheets')
       .addItem('名簿をログから更新（全月）', 'updateFromLog')
       .addItem('集計を更新（全月）', 'updateSummary')
-      .addItem('未入力チェック・アラート（当月）', 'checkMissing')
+      .addItem('未入力セルを薄赤にする（当月）', 'checkMissing')
       .addSeparator()
       .addItem('今月の名簿シートを再作成', 'recreateCurrentMonthRoster_')
+      .addItem('全月の名簿の体裁を修復', 'rebuildAllRosterLayouts')
     )
 
-    // ── 生徒管理 ──────────────────────────────────────────
     .addSeparator()
     .addSubMenu(ui.createMenu('👤 生徒管理')
-      .addItem('【新規入会】入会受付シートを作成/設定', 'initNewEnrollmentSheet_')
       .addItem('未処理の入会申込を一括処理', 'processAllPendingEnrollments_')
-      .addSeparator()
-      .addItem('変更予定シートを作成/設定（プルダウン付き）', 'initChangesSheet_')
+      .addItem('同名の余剰行を削除（番号は維持）', 'cleanupDuplicateMasterNames_')
+      .addItem('viewToken未発行のみ埋める（既存は変更しない）', 'fillMissingViewTokensMenu_')
+      .addItem('兄弟列を用意（船山・山下が2人なら相互登録）', 'seedKnownSiblingPairsMenu_')
       .addItem('氏名プルダウンをマスタの最新状態に更新', 'refreshNameDropdown_')
       .addItem('生徒IDを氏名から一括補完（未入力行）', 'fillChangeSheetNames_')
     )
 
-    // ── 初期設定・管理（日運用で使う項目に絞る）──────────
     .addSeparator()
-    .addSubMenu(ui.createMenu('⚙️ 初期設定・管理')
-      .addItem('操作パネルシートを作成/更新', 'initControlPanel_')
-      .addSeparator()
-      .addItem('🔧 不足シートを追加（既存データを保持）', 'repairMissingSheets_')
-      .addItem('シートを初期化（全シート＋ヘッダー・データ消去）⚠', 'initializeSheets_')
-      .addItem('新規スプレッドシートを別ファイルで作成', 'createNewSpreadsheetForProject_')
+    .addSubMenu(ui.createMenu('🛠 管理・保守')
+      .addItem('不足シートを追加（既存データを保持）', 'repairMissingSheets_')
       .addSeparator()
       .addItem('閲覧トークンを再生成（選択行のみ）', 'regenerateTokensForSelection_')
-      .addItem('URLリストを出力（設定の保護者ポータルURLどおり）', 'exportStudentUrls_')
-      .addItem('本番Vercelを設定に書き込み→URLリスト', 'registerDefaultParentPortalUrlAndExportUrls_')
-      .addItem('短縮URLを一括生成', 'shortenAllStudentUrls_')
-      .addSeparator()
+      .addItem('URLリストの不足分だけ追加（既存URLは変更しない）', 'exportStudentUrls_')
       .addItem('GASのWebアプリURL（…/exec）を設定シートに登録', 'syncDeployedWebAppUrlToSettingsSheet_')
-      .addSeparator()
-      .addItem('複製ブック用: Webアプリのデータ参照先をこのブックに', 'registerWebAppDataSpreadsheetFromActive_')
-      .addItem('データ参照先の上書きを解除', 'clearWebAppDataSpreadsheetOverride_')
-      .addSeparator()
-      .addItem('既存表取込シート → 生徒マスタに追記', 'importLegacyRowsToMaster_')
-    )
-
-    // ── 集計・復旧・開発（メンテ・テンプレ用はここへ）───
-    .addSeparator()
-    .addSubMenu(ui.createMenu('🔧 集計・復旧・開発')
-      .addItem('振替集計を再計算（全員）', 'recomputeSummary_')
-      .addItem('フォーム回答の全行を再処理（ログ再構築）', 'reprocessAllFormRows_')
-      .addItem('フォーム回答の最終行を再処理', 'reprocessLastFormRow_')
-      .addItem('【診断】シート名一覧を表示', 'debugListSheetNames_')
-      .addSeparator()
       .addItem('URLリストの閲覧URLを現在の…/execに差し替え（token維持）', 'repairUrlListBaseUrlToCurrentDeploy_')
       .addSeparator()
-      .addItem('【テンプレ】AIテンプレ複製→デモ氏名に置換', 'copyAiTemplateAndApplyDemoMask_')
-      .addItem('【テンプレ】このブックのみデモ氏名に置換', 'replaceDemoMaskedNamesInActiveSpreadsheet_')
-    )
-
-    // ── トリガー登録 ──────────────────────────────────────
-    .addSeparator()
-    .addSubMenu(ui.createMenu('⏰ トリガー登録')
+      .addItem('振替残を再計算して名簿へ反映', 'refreshAttendance_')
+      .addItem('フォーム回答の全行を再処理（ログ再構築）', 'reprocessAllFormRows_')
+      .addItem('フォーム回答の最終行を再処理', 'reprocessLastFormRow_')
+      .addItem('未処理のフォーム回答を名簿へ取り込む', 'backfillUnprocessedFormRows_')
+      .addSeparator()
       .addItem('自動化トリガーを登録（推奨・一式）', 'installScheduledAutomationTriggers_')
     )
 
@@ -91,8 +65,7 @@ function repairMissingSheets_() {
     { name: CONFIG.SHEET.FORM_ANSWERS,    builder: null,                         label: 'フォーム回答' },
     { name: CONFIG.SHEET.ATTENDANCE_LOG,  builder: buildLogHeaders_,             label: '出欠ログ' },
     { name: CONFIG.SHEET.SUMMARY,         builder: buildSummaryHeaders_,         label: '集計' },
-    { name: CONFIG.SHEET.NOTIFICATIONS,   builder: buildNotificationHeaders_,    label: '通知管理' },
-    { name: CONFIG.SHEET.LEGACY_IMPORT,   builder: buildLegacyImportHeaders_,    label: '既存表取込_作業' }
+    { name: CONFIG.SHEET.NOTIFICATIONS,   builder: buildNotificationHeaders_,    label: '通知管理' }
   ];
 
   checks.forEach(function(c) {
@@ -140,7 +113,6 @@ function initializeSheets_() {
   ensureSheet_(ss, CONFIG.SHEET.ATTENDANCE_LOG, buildLogHeaders_());
   ensureSheet_(ss, CONFIG.SHEET.SUMMARY, buildSummaryHeaders_());
   ensureSheet_(ss, CONFIG.SHEET.NOTIFICATIONS, buildNotificationHeaders_());
-  ensureSheet_(ss, CONFIG.SHEET.LEGACY_IMPORT, buildLegacyImportHeaders_());
   SpreadsheetApp.getUi().alert(
     '初期化が完了しました。Googleフォームは手作業で作成し回答先を接続してください。「設定」シートの予約URL・メールも確認してください。'
   );
@@ -226,7 +198,8 @@ function buildMasterHeaders_() {
       'token無効',
       'メモ',
       '学年',    // 列9: 例 中1 / 5 / 中3（出欠名簿の「学年」列に表示）
-      '入会月'   // 列10: 例 2026/5（入会受付シートで自動入力。空なら全月対象）
+      '入会月',  // 列10: 例 2026/5（入会受付シートで自動入力。空なら全月対象）
+      '兄弟'     // 列11: 相手の氏名。お互いの行に書いた人だけ振替を融通する
     ],
     [
       'S001',
@@ -238,7 +211,8 @@ function buildMasterHeaders_() {
       '',
       '初期行は削除してOK。コースは週1/週2/週3。レギュラー曜日はカンマ区切り（月,木）',
       '中1',
-      ''  // 既存生徒は入会月空欄でOK（全月対象）
+      '', // 既存生徒は入会月空欄でOK（全月対象）
+      ''  // 兄弟がいなければ空欄
     ]
   ];
 }
@@ -262,18 +236,11 @@ function buildLogHeaders_() {
 }
 
 function buildSummaryHeaders_() {
-  return [['studentId', '氏名', '振替発生回数', '振替消化回数', '残振替回数', '最終集計日時']];
+  return [summaryShareHeaders_()];
 }
 
 function buildNotificationHeaders_() {
   return [['送信日時', '種別', '内容', '結果']];
-}
-
-function buildLegacyImportHeaders_() {
-  return [
-    ['※既存「出欠管理票_2026」の4月表から、氏名・曜日・コースをコピペ（下の見出し行は残す）'],
-    ['氏名', 'レギュラー曜日（カンマ区切り: 月,木）', 'コース（週1/週2/週3）']
-  ];
 }
 
 /**
@@ -286,13 +253,9 @@ function installDailyAggregation9am_() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  ScriptApp.newTrigger('recomputeSummary_')
-    .timeBased()
-    .atHour(9)
-    .everyDays(1)
-    .inTimezone(CONFIG.TIMEZONE)
-    .create();
-  SpreadsheetApp.getUi().alert('毎朝9時の集計自動更新トリガーを登録しました（' + CONFIG.TIMEZONE + '）。');
+  SpreadsheetApp.getUi().alert(
+    '集計だけの9時トリガーは外しました。朝の更新は「自動化トリガーを登録（推奨・一式）」を使ってください。'
+  );
 }
 
 /**
@@ -323,6 +286,5 @@ function installDailyTrigger7am_() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  ScriptApp.newTrigger('dailyAttendanceAlert_').timeBased().atHour(9).everyDays(1).inTimezone(CONFIG.TIMEZONE).create();
-  SpreadsheetApp.getUi().alert('毎朝9時の「フォーム未入力アラート」トリガーを登録しました（' + CONFIG.TIMEZONE + '）。');
+  SpreadsheetApp.getUi().alert('未入力メールのトリガーを外しました。メールは送りません。');
 }

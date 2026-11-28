@@ -40,9 +40,9 @@ function doGetMain_(e) {
  * 画面テンプレート・JSON API 共通のデータ組み立て（計算ロジックは従来どおり）
  */
 function buildStudentViewModel_(e) {
-  var token = '';
+  var rawKey = '';
   if (e && e.parameter && e.parameter.token) {
-    token = normalizeToken_(e.parameter.token);
+    rawKey = String(e.parameter.token);
   }
 
   var reservationUrl = resolveReservationUrl_();
@@ -61,32 +61,87 @@ function buildStudentViewModel_(e) {
     definitionHtml: '',
     logoUrl: logoUrl,
     bearLeftUrl: bearLeftUrl,
-    bearRightUrl: bearRightUrl
+    bearRightUrl: bearRightUrl,
+    members: []
   };
 
-  if (!token) {
+  if (!String(rawKey).trim()) {
     base.error = 'token が指定されていません。';
     return base;
   }
 
   var master = loadMasterRecords_();
-  var st = findStudentByToken_(master, token);
+  var st = findStudentByPublicKey_(master, rawKey);
   if (!st) {
     base.error = '無効なURLです。';
     return base;
   }
 
-  var sum = findSummaryForStudent_(st.studentId);
-  var remParts = buildRemainingParts_(sum.remaining);
+  var packed = buildSiblingViewForStudent_(st.studentId);
+  var remParts = buildRemainingParts_(packed.remaining);
 
   base.error = '';
-  base.name = st.name;
+  base.name = packed.name;
+  base.displayName = packed.displayName;
   base.remainingMain = remParts.main;
   base.remainingSuffix = remParts.suffix;
   base.remainingHasUnit = remParts.hasUnit;
-  base.updated = sum.updated;
+  base.updated = packed.updated;
   base.definitionHtml = getMakeupDefinitionHtml_();
+  base.members = packed.members;
   return base;
+}
+
+/**
+ * 兄弟グループなら全員の保護者向け残数。単独なら本人の残（マイナスもそのまま）。
+ */
+function buildSiblingViewForStudent_(studentId) {
+  var books = computeSiblingShareFromBooks_();
+  var master = books.master;
+  var share = books.share.byId;
+  var info = share[studentId];
+  var ids = info && info.groupIds && info.groupIds.length ? info.groupIds : [studentId];
+  var byMasterId = {};
+  for (var i = 0; i < master.length; i++) byMasterId[master[i].studentId] = master[i];
+
+  var members = [];
+  var names = [];
+  for (var j = 0; j < ids.length; j++) {
+    var id = ids[j];
+    var st = byMasterId[id];
+    var memberInfo = share[id];
+    if (!st || !memberInfo) continue;
+    var show = memberInfo.inGroup ? memberInfo.parentRemaining : memberInfo.adjusted;
+    var parts = buildRemainingParts_(show);
+    names.push(st.name);
+    var raw = books.rawById[id];
+    members.push({
+      name: st.name,
+      remainingMain: parts.main,
+      remainingSuffix: parts.suffix,
+      remainingHasUnit: parts.hasUnit,
+      updated: raw && raw.updated instanceof Date ? formatDateTimeDisplay_(raw.updated) : ''
+    });
+  }
+
+  var self = share[studentId];
+  var selfShow = self ? (self.inGroup ? self.parentRemaining : self.adjusted) : null;
+  var selfRaw = books.rawById[studentId];
+  var updated = '—';
+  if (selfRaw) {
+    updated =
+      selfRaw.updated instanceof Date
+        ? formatDateTimeDisplay_(selfRaw.updated)
+        : String(selfRaw.updated || '—');
+  }
+  var selfName = byMasterId[studentId] ? byMasterId[studentId].name : names[0] || '';
+  return {
+    name: selfName,
+    displayName: names.length > 1 ? names.join('・') : selfName,
+    remaining: selfShow,
+    updated: updated,
+    members: members
+  };
 }
 
 function renderJsonFromModel_(m) {
@@ -104,7 +159,8 @@ function renderJsonFromModel_(m) {
       logoUrl: m.logoUrl,
       bearLeftUrl: m.bearLeftUrl,
       bearRightUrl: m.bearRightUrl
-    }
+    },
+    members: m.members || []
   };
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -120,22 +176,25 @@ function renderJsonError_(message) {
     updated: '',
     reservationUrl: '',
     definitionHtml: '',
-    assets: { logoUrl: '', bearLeftUrl: '', bearRightUrl: '' }
+    assets: { logoUrl: '', bearLeftUrl: '', bearRightUrl: '' },
+    members: []
   };
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(ContentService.MimeType.JSON);
 }
 
 function renderHtmlFromModel_(m) {
   var tpl = getWebTemplate_();
+  var headerName = m.members && m.members.length > 1 ? m.displayName || m.name : m.name;
   tpl.data = {
     error: m.error,
-    name: m.name,
+    name: headerName,
     remainingMain: m.remainingMain,
     remainingSuffix: m.remainingSuffix,
     remainingHasUnit: m.remainingHasUnit,
     updated: m.updated,
     reservationUrl: m.reservationUrl,
-    definitionHtml: m.definitionHtml
+    definitionHtml: m.definitionHtml,
+    members: m.members || []
   };
   tpl.logoUrl = m.logoUrl;
   tpl.bearLeftUrl = m.bearLeftUrl;
@@ -187,23 +246,6 @@ function getMakeupDefinitionHtml_() {
     '<p class="mb-3 leading-relaxed">振替予約した日に<strong>出席した時点</strong>で、<br>残数が<span class="whitespace-nowrap">1つ</span>減ります。</p>' +
     '<p class="mb-0 leading-relaxed font-medium text-emerald-900">※ 予約しただけでは減りません。<br>必ずレッスンへ出席してください。</p>'
   );
-}
-
-function findSummaryForStudent_(studentId) {
-  var sh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.SUMMARY);
-  if (!sh) {
-    return { remaining: '—', updated: '—' };
-  }
-  var values = sh.getDataRange().getValues();
-  for (var i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === studentId) {
-      return {
-        remaining: values[i][4],
-        updated: values[i][5] instanceof Date ? formatDateTimeDisplay_(values[i][5]) : String(values[i][5] || '')
-      };
-    }
-  }
-  return { remaining: '未集計', updated: '—' };
 }
 
 function formatDateTimeDisplay_(d) {

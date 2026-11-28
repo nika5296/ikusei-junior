@@ -120,6 +120,18 @@
               <span class="ml-1.5 tabular-nums text-slate-700"><?= data.updated ?></span>
             </p>
             <div class="my-2.5 h-px w-full bg-emerald-100/90" role="presentation"></div>
+            <? if (data.members && data.members.length > 1) { ?>
+            <div class="mt-1 flex flex-col gap-2">
+              <? for (var mi = 0; mi < data.members.length; mi++) { ?>
+              <div class="flex items-baseline justify-between gap-3">
+                <p class="min-w-0 break-words text-sm font-bold text-emerald-950"><?= data.members[mi].name ?></p>
+                <p class="shrink-0 text-3xl font-black tabular-nums leading-none text-emerald-600">
+                  <?= data.members[mi].remainingMain ?><span class="ml-0.5 text-base"><?= data.members[mi].remainingSuffix ?></span>
+                </p>
+              </div>
+              <? } ?>
+            </div>
+            <? } else { ?>
             <p class="text-center text-[11px] font-bold text-emerald-800">振替の残り</p>
             <div class="mt-1.5 flex items-baseline justify-center gap-0.5">
               <? if (data.remainingHasUnit) { ?>
@@ -131,6 +143,7 @@
               <span class="text-[clamp(2.35rem,10vw,3.25rem)] font-black leading-none text-emerald-600"><?= data.remainingMain ?></span>
               <? } ?>
             </div>
+            <? } ?>
           </div>
 
           <? if (data.definitionHtml) { ?>
@@ -238,6 +251,18 @@
             <div class="w-full px-6 pb-6 pt-6 text-center">
               <p class="text-[11px] font-bold text-slate-500">最終更新</p>
               <p class="mt-1 text-sm font-semibold tabular-nums tracking-tight text-slate-600"><?= data.updated ?></p>
+              <? if (data.members && data.members.length > 1) { ?>
+              <div class="mx-auto mt-6 flex max-w-md flex-col gap-3 text-left">
+                <? for (var di = 0; di < data.members.length; di++) { ?>
+                <div class="flex items-baseline justify-between gap-4 border-b border-emerald-100 pb-3">
+                  <p class="min-w-0 break-words text-lg font-bold text-emerald-950"><?= data.members[di].name ?></p>
+                  <p class="shrink-0 text-4xl font-black tabular-nums leading-none text-emerald-600">
+                    <?= data.members[di].remainingMain ?><span class="ml-1 text-lg"><?= data.members[di].remainingSuffix ?></span>
+                  </p>
+                </div>
+                <? } ?>
+              </div>
+              <? } else { ?>
               <p class="mt-7 text-xs font-bold text-emerald-800">振替の残り</p>
               <div class="mt-2.5 flex items-baseline justify-center gap-0.5">
                 <? if (data.remainingHasUnit) { ?>
@@ -249,6 +274,7 @@
                 <span class="text-3xl font-black leading-none text-emerald-600 md:text-4xl"><?= data.remainingMain ?></span>
                 <? } ?>
               </div>
+              <? } ?>
             </div>
             <? if (data.definitionHtml) { ?>
             <div class="border-t border-emerald-100 px-5 pb-5 pt-2">

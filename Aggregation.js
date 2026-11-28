@@ -6,6 +6,7 @@ function recomputeSummary_() {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
+    compactAttendanceLog_();
     recomputeSummaryCore_();
   } finally {
     lock.releaseLock();
@@ -14,6 +15,7 @@ function recomputeSummary_() {
 
 function recomputeSummaryCore_() {
   var ss = getSpreadsheet_();
+  ensureMasterSiblingColumn_();
   var master = loadMasterRecords_();
   var logSh = ss.getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
   if (!logSh) throw new Error('出欠ログがありません。');
@@ -48,16 +50,47 @@ function recomputeSummaryCore_() {
 function writeSummaryRows_(master, agg) {
   var sh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.SUMMARY);
   var now = new Date();
-  var rows = [];
+  var members = [];
+  var base = [];
   for (var i = 0; i < master.length; i++) {
     var m = master[i];
     var a = agg[m.studentId] || { gen: 0, use: 0 };
     var rem = m.openingBalance + a.gen - a.use;
-    rows.push([m.studentId, m.name, a.gen, a.use, rem, now]);
+    base.push({ student: m, gen: a.gen, use: a.use, rem: rem });
+    members.push({
+      studentId: m.studentId,
+      name: m.name,
+      rowIndex: m.rowIndex,
+      remaining: rem,
+      siblingField: m.siblingField || ''
+    });
   }
+  var share = buildSiblingShare_(members).byId;
+  var rows = [];
+  for (var r = 0; r < base.length; r++) {
+    var row = base[r];
+    var info = share[row.student.studentId] || {
+      shareText: '',
+      shortage: 0,
+      adjusted: row.rem
+    };
+    rows.push([
+      row.student.studentId,
+      row.student.name,
+      row.gen,
+      row.use,
+      row.rem,
+      now,
+      info.shareText || '',
+      info.shortage || 0,
+      info.adjusted
+    ]);
+  }
+  var headers = summaryShareHeaders_();
   sh.clearContents();
-  sh.getRange(1, 1, 1, 6).setValues([['studentId', '氏名', '振替発生回数', '振替消化回数', '残振替回数', '最終集計日時']]);
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]);
   if (rows.length) {
     sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows);
+    sh.getRange(2, CONFIG.SUMMARY_COL.SIBLING_SHORTAGE, rows.length, 2).setNumberFormat('0.##');
   }
 }

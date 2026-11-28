@@ -23,7 +23,7 @@ var PANEL_BUTTONS = [
   {
     key:   'ALL',
     label: '🚀  一括更新（全処理）',
-    desc:  '名簿作成・ログ反映・集計更新・未入力チェックをまとめて実行します',
+    desc:  '今月〜再来月の名簿を直し、振替残を再計算して名簿へ反映します',
     func:  'runAllUpdates_',
     color: '#ffd966'
   },
@@ -38,21 +38,21 @@ var PANEL_BUTTONS = [
   {
     key:   'LOG',
     label: '🔄  名簿をログから更新',
-    desc:  '出欠ログのデータを全月の名簿に反映します',
+    desc:  '出欠ログの表示を、全月の名簿へ描き直します',
     func:  'updateFromLog',
     color: '#d9ead3'
   },
   {
     key:   'SUMMARY',
     label: '📊  集計を更新',
-    desc:  '欠席数・振替使用数・振替残数・未入力数を再計算します',
+    desc:  '振替残を再計算し、名簿の振替残へ反映します',
     func:  'updateSummary',
     color: '#d9ead3'
   },
   {
     key:   'MISSING',
-    label: '🔔  未入力チェック・アラート',
-    desc:  '過去の未入力セルをハイライトし、メール通知を送信します',
+    label: '🔔  未入力セルを薄赤にする',
+    desc:  '当月の過去日で空欄のレギュラー枠を薄赤にします。メールは送りません',
     func:  'checkMissing',
     color: '#d9ead3'
   },
@@ -70,6 +70,13 @@ var PANEL_BUTTONS = [
     desc:  '当月の名簿を一旦削除して再生成します（レイアウト崩れの修正など）',
     func:  'recreateCurrentMonthRoster_',
     color: '#f4cccc'
+  },
+  {
+    key:   'REBUILD_ALL',
+    label: '🧹  全月の名簿の体裁を修復',
+    desc:  '既存の全月名簿を作り直し、残留行・見出し重複・余り列を解消します',
+    func:  'rebuildAllRosterLayouts',
+    color: '#f4cccc'
   }
 ];
 
@@ -82,38 +89,29 @@ var PANEL_DATA_ROW = 3;
 
 /**
  * 全処理を一括で実行する
- *   1. 今月・来月の名簿シートを確認/作成
- *   2. 名簿をログから更新（全月）
- *   3. 集計を更新（全月）
- *   4. 未入力チェック・アラート（当月）
+ *   1. 今月〜再来月の名簿の体裁を在籍に合わせる
+ *   2. 出欠ログを1行に整理し、振替残を再計算し、名簿へ描く
  */
 function runAllUpdates_() {
   var ui = SpreadsheetApp.getUi();
   var start = new Date();
 
   try {
-    // ステータスを更新しながら処理
     setPanelStatus_('ENSURE',  '⏳ 実行中...');
-    ensureSheets();
+    ensureSheets_internal_({ rebuildLayout: true });
     setPanelStatus_('ENSURE',  '✅ 完了');
 
     setPanelStatus_('LOG',     '⏳ 実行中...');
-    updateFromLog();
-    setPanelStatus_('LOG',     '✅ 完了');
-
     setPanelStatus_('SUMMARY', '⏳ 実行中...');
-    updateSummary();
+    refreshAttendance_();
+    setPanelStatus_('LOG',     '✅ 完了');
     setPanelStatus_('SUMMARY', '✅ 完了');
 
-    setPanelStatus_('MISSING', '⏳ 実行中...');
-    checkMissing();
-    setPanelStatus_('MISSING', '✅ 完了');
+    setPanelStatus_('MISSING', '✅ 名簿の更新に含まれます');
 
     var elapsed = Math.round((new Date() - start) / 1000);
     setPanelStatus_('ALL', '✅ 完了 (' + elapsed + '秒)');
-
     ui.alert('✅ 一括更新が完了しました（' + elapsed + '秒）');
-
   } catch (err) {
     setPanelStatus_('ALL', '⚠️ エラー: ' + err.message);
     ui.alert('⚠️ エラーが発生しました:\n' + err.message);

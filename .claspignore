@@ -4,9 +4,13 @@
 parent-portal/**
 data/**
 surge/**
+surge-deploy/**
+output/**
 tools/**
 *.md
 **/*.md
 *.xlsx
 *.json
 !appsscript.json
+システム全体図.html
+WebApp（HTML）.html

@@ -4,6 +4,7 @@ import { DefinitionAccordion } from '@/components/student/definition-accordion';
 import { Button } from '@/components/ui/button';
 import { formatGasUpdatedDisplay } from '@/lib/format-gas-datetime';
 import { fetchStudentPayload } from '@/lib/gas';
+import { formatSiblingHeading } from '@/lib/sibling-heading';
 import { resolveStudentAssets } from '@/lib/student-assets';
 
 export const revalidate = 60;
@@ -14,7 +15,11 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const decoded = decodeURIComponent(params.token);
   try {
     const data = await fetchStudentPayload(decoded);
-    const name = String(data.name || '').trim();
+    const members = Array.isArray(data.members) ? data.members : [];
+    const name =
+      members.length > 1
+        ? formatSiblingHeading(members.map((m) => String(m.name || '')))
+        : String(data.name || '').trim();
     if (name && !data.error) {
       const description = `${name}さんの振替残数確認用サイト`;
       return {
@@ -68,6 +73,8 @@ export default async function StudentPage({ params }: PageProps) {
   const updatedLine = formatGasUpdatedDisplay(data.updated);
   const unitIsKai =
     data.remainingHasUnit && String(data.remainingSuffix || '').trim() === '回';
+  const members = Array.isArray(data.members) ? data.members : [];
+  const showGroup = members.length > 1;
 
   return (
     <main className="kg-page-bg min-h-dvh w-full overflow-x-hidden text-[#1F2937]">
@@ -146,12 +153,45 @@ export default async function StudentPage({ params }: PageProps) {
           {/* 名前エリア（グリーングラデーション） */}
           <div className="kg-name-header px-5 pb-9 pt-8">
             <p className="text-[13px] font-semibold tracking-[0.14em] text-white/90">おなまえ</p>
-            <p className="mt-3 break-words text-[1.9rem] font-bold leading-[1.2] tracking-tight text-white sm:text-[2.15rem]">
-              {data.name}
-            </p>
+            {showGroup ? (
+              <p className="mt-3 break-words text-[1.9rem] font-bold leading-[1.2] tracking-tight text-white sm:text-[2.15rem]">
+                {formatSiblingHeading(members.map((m) => m.name))}
+              </p>
+            ) : (
+              <p className="mt-3 break-words text-[1.9rem] font-bold leading-[1.2] tracking-tight text-white sm:text-[2.15rem]">
+                {data.name}
+              </p>
+            )}
           </div>
 
-          {/* 残数エリア：2カラム */}
+          {showGroup ? (
+            <div className="bg-white px-4 py-5">
+              <ul className="divide-y divide-slate-200/90">
+                {members.map((m, index) => {
+                  const kai = m.remainingHasUnit && String(m.remainingSuffix || '').trim() === '回';
+                  return (
+                    <li key={`${m.name}-count-${index}`} className="flex items-center justify-between gap-3 py-5">
+                      <p className="min-w-0 break-words text-[1.65rem] font-bold leading-snug text-[#1F2937]">
+                        {m.name}
+                      </p>
+                      <p className="flex shrink-0 items-baseline gap-1 text-[#00b884]">
+                        <span className="text-[3.15rem] font-black tabular-nums leading-none">{m.remainingMain}</span>
+                        {m.remainingHasUnit ? (
+                          <span className="pb-1 text-[1.55rem] font-black text-[#009b6b]">
+                            {kai ? '回' : m.remainingSuffix}
+                          </span>
+                        ) : null}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="pt-2 text-center text-[13px] font-semibold text-[#6B7280]">更新日時 {updatedLine}</p>
+            </div>
+          ) : null}
+
+          {/* 残数エリア：2カラム（兄弟以外） */}
+          {!showGroup ? (
           <div className="grid grid-cols-2 divide-x divide-slate-200/90 bg-white px-1 py-7 sm:px-2 sm:py-8">
             <div className="flex flex-col items-center justify-center gap-3 px-2 text-center sm:px-3">
               <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#EAFBF3] ring-1 ring-[#009b6b]/12">
@@ -184,6 +224,7 @@ export default async function StudentPage({ params }: PageProps) {
               )}
             </div>
           </div>
+          ) : null}
 
           <div className="bg-white px-3 pb-2 pt-0">
             {data.definitionHtml ? <DefinitionAccordion html={data.definitionHtml} /> : null}

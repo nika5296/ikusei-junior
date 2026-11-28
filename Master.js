@@ -21,6 +21,10 @@ function loadMasterRecords_() {
     var token = normalizeToken_(row[c.VIEW_TOKEN - 1]);
     var disabledBool = isTokenDisabledValue_(row[c.TOKEN_DISABLED - 1]);
     var grade = c.GRADE ? String(row[c.GRADE - 1] || '').trim() : '';
+    var siblingField = '';
+    if (c.SIBLINGS && row.length >= c.SIBLINGS) {
+      siblingField = String(row[c.SIBLINGS - 1] == null ? '' : row[c.SIBLINGS - 1]).trim();
+    }
 
     // 入会月: Google Sheets が "2026/5" を Date に自動変換する場合があるため
     // Date オブジェクトは直接年月を取り出し、文字列経由の変換を避ける
@@ -43,7 +47,8 @@ function loadMasterRecords_() {
       viewToken: token,
       tokenDisabled: disabledBool,
       grade: grade,              // 学年（列9: 例 中1 / 中3）
-      enrollMonth: enrollMonth   // 入会月（列10: 例 2026/5）。空なら全月対象
+      enrollMonth: enrollMonth,  // 入会月（列10: 例 2026/5）。空なら全月対象
+      siblingField: siblingField // 兄弟の氏名（列11）。相互記載の人だけ融通
     });
   }
   return out;
@@ -76,6 +81,24 @@ function findStudentByToken_(records, token) {
     }
   }
   return matched;
+}
+
+/**
+ * 閲覧URLのキー。40桁トークン、または URLリストにある8文字コード。
+ * 生徒ID（S026 など）では開かない。トークン無効の生徒は返さない。
+ */
+function findStudentByPublicKey_(records, raw) {
+  var token = normalizeToken_(raw);
+  if (token) return findStudentByToken_(records, token);
+
+  var code = String(raw || '').trim().toLowerCase();
+  if (!/^[a-z0-9]{8}$/.test(code)) return null;
+  if (typeof lookupStudentIdByShortCode_ !== 'function') return null;
+  var studentId = lookupStudentIdByShortCode_(code);
+  if (!studentId) return null;
+  var st = findStudentById_(records, studentId);
+  if (!st || st.tokenDisabled) return null;
+  return st;
 }
 
 function normalizeToken_(token) {
@@ -279,7 +302,49 @@ function generateToken_() {
 }
 
 /**
+ * viewToken が空の生徒だけ発行する（既存トークンは一切変更しない）
+ * 新規入会ですでにマスタにいる未発行者の一括埋めにも使う
+ * @returns {number} 発行件数
+ */
+function issueMissingViewTokensOnly_() {
+  var ss = getSpreadsheet_();
+  var sh = ss.getSheetByName(CONFIG.SHEET.MASTER);
+  if (!sh || sh.getLastRow() < 2) return 0;
+
+  var lastRow = sh.getLastRow();
+  var cId = CONFIG.MASTER_COL.STUDENT_ID;
+  var cTok = CONFIG.MASTER_COL.VIEW_TOKEN;
+  var cDisabled = CONFIG.MASTER_COL.TOKEN_DISABLED;
+  var reserved = buildReservedTokenMap_(sh, lastRow, cId, cTok);
+  var issued = 0;
+
+  for (var r = 2; r <= lastRow; r++) {
+    var id = String(sh.getRange(r, cId).getValue() || '').trim();
+    if (!id) continue;
+    if (isTokenDisabledValue_(sh.getRange(r, cDisabled).getValue())) continue;
+    if (normalizeToken_(sh.getRange(r, cTok).getValue())) continue;
+
+    sh.getRange(r, cTok).setValue(generateUniqueToken_(reserved));
+    issued++;
+  }
+  return issued;
+}
+
+/**
+ * メニュー用: 未発行の viewToken だけ埋める
+ */
+function fillMissingViewTokensMenu_() {
+  var n = issueMissingViewTokensOnly_();
+  SpreadsheetApp.getUi().alert(
+    n > 0
+      ? 'viewToken 未発行の生徒に ' + n + ' 件発行しました。\n既存のトークンは変更していません。'
+      : '未発行の生徒はいませんでした（既存トークンはそのままです）。'
+  );
+}
+
+/**
  * 選択したマスタ行にトークンを新規付与（未選択ならデータ行すべて）
+ * ※ 既存トークンも上書きする（明示的な再生成用）
  */
 function regenerateTokensForSelection_() {
   var ss = getSpreadsheet_();
@@ -302,91 +367,275 @@ function regenerateTokensForSelection_() {
 }
 
 /**
- * 生徒ごとの閲覧URLを「URLリスト」シートに出力
- * トークン未発行の生徒には自動で発行する
+ * 「URLリスト」シートを取得。無ければヘッダーだけ作る（既存行は消さない）
  */
-function exportStudentUrls_() {
+function getOrCreateUrlListSheet_() {
+  var ss = getSpreadsheet_();
+  var name = typeof URL_LIST_SHEET_NAME !== 'undefined' ? URL_LIST_SHEET_NAME : 'URLリスト';
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+  }
+  var h1 = String(sh.getRange(1, 1).getValue() || '').trim();
+  if (!h1) {
+    sh.getRange(1, 1, 1, 4).setValues([['studentId', '氏名', '閲覧URL', '短縮URL']]);
+  }
+  return sh;
+}
+
+/**
+ * URLリストで studentId が載っている行番号。無ければ 0
+ */
+function findUrlListRowByStudentId_(listSh, studentId) {
+  var id = String(studentId || '').trim();
+  if (!id || !listSh) return 0;
+  var last = listSh.getLastRow();
+  if (last < 2) return 0;
+  var vals = listSh.getRange(2, 1, last - 1, 1).getValues();
+  for (var i = 0; i < vals.length; i++) {
+    if (String(vals[i][0] || '').trim() === id) return i + 2;
+  }
+  return 0;
+}
+
+/**
+ * 指定生徒の URLリスト行を「無いときだけ」追加する。
+ * 既存行の閲覧URL・短縮URL・トークンは一切変更しない。
+ * viewToken が空なら発行する（既存トークンは上書きしない）。
+ *
+ * @returns {{added:boolean, shortened:boolean, tokenIssued:boolean, skipped:boolean, reason:string}}
+ */
+function ensureUrlListEntryForStudent_(studentId) {
+  var result = {
+    added: false,
+    shortened: false,
+    tokenIssued: false,
+    skipped: false,
+    reason: ''
+  };
+  var id = String(studentId || '').trim();
+  if (!id) {
+    result.reason = 'no-id';
+    return result;
+  }
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+  } catch (e) {
+    result.reason = 'lock-timeout';
+    return result;
+  }
+  try {
+    return ensureUrlListEntryForStudentUnlocked_(id, result);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function ensureUrlListEntryForStudentUnlocked_(id, result) {
+  var ss = getSpreadsheet_();
+  var masterSh = ss.getSheetByName(CONFIG.SHEET.MASTER);
+  if (!masterSh) {
+    result.reason = 'no-master';
+    return result;
+  }
+
+  var st = findStudentById_(loadMasterRecords_(), id);
+  if (!st) {
+    result.reason = 'not-in-master';
+    return result;
+  }
+  if (st.tokenDisabled) {
+    result.skipped = true;
+    result.reason = 'token-disabled';
+    return result;
+  }
+
+  if (!normalizeToken_(st.viewToken)) {
+    var reserved = buildReservedTokenMap_(
+      masterSh,
+      masterSh.getLastRow(),
+      CONFIG.MASTER_COL.STUDENT_ID,
+      CONFIG.MASTER_COL.VIEW_TOKEN
+    );
+    var newTok = generateUniqueToken_(reserved);
+    masterSh.getRange(st.rowIndex, CONFIG.MASTER_COL.VIEW_TOKEN).setValue(newTok);
+    st.viewToken = newTok;
+    result.tokenIssued = true;
+  }
+
+  var listSh = getOrCreateUrlListSheet_();
+  var existingRow = findUrlListRowByStudentId_(listSh, id);
+  if (existingRow) {
+    result.skipped = true;
+    result.reason = 'already-listed';
+    return result;
+  }
+
+  var viewUrl = '';
+  if (resolveParentPortalBaseUrl_()) {
+    viewUrl = issuePortalShortViewUrl_(listSh);
+  }
+  if (!viewUrl) {
+    viewUrl = buildStudentPublicViewUrl_(
+      st.viewToken,
+      resolveParentPortalBaseUrl_(),
+      resolveWebAppBaseUrl_()
+    );
+  }
+  listSh.appendRow([st.studentId, st.name, viewUrl, '']);
+  listSh.setColumnWidth(3, 420);
+  result.added = true;
+  return result;
+}
+
+/**
+ * マスタにあって URLリストに無い生徒を追加する。
+ * 既存の閲覧URL・viewToken は変更しない。
+ * @returns {{added:number, shortened:number, skipped:number, disabledCount:number, tokensIssued:number, addedIds:string[]}}
+ */
+function syncMissingStudentUrls_() {
   var ss = getSpreadsheet_();
   var masterSh = ss.getSheetByName(CONFIG.SHEET.MASTER);
   if (!masterSh) throw new Error('生徒マスタシートがありません。');
 
-  var fix = ensureUniqueActiveTokens_();
-
-  // トークン未発行の生徒に発行
-  var lastRow = masterSh.getLastRow();
-  var cId  = CONFIG.MASTER_COL.STUDENT_ID;
-  var cTok = CONFIG.MASTER_COL.VIEW_TOKEN;
-  for (var r = 2; r <= lastRow; r++) {
-    var id  = masterSh.getRange(r, cId).getValue();
-    var tok = normalizeToken_(masterSh.getRange(r, cTok).getValue());
-    var disabled = masterSh.getRange(r, CONFIG.MASTER_COL.TOKEN_DISABLED).getValue();
-    if (id && !tok && !isTokenDisabledValue_(disabled)) {
-      // 一意化は ensureUniqueActiveTokens_ で保証する
-      masterSh.getRange(r, cTok).setValue(generateToken_());
-    }
+  var enrollHeader = String(
+    masterSh.getRange(1, CONFIG.MASTER_COL.ENROLL_MONTH).getValue() || ''
+  ).trim();
+  if (!enrollHeader) {
+    masterSh.getRange(1, CONFIG.MASTER_COL.ENROLL_MONTH).setValue('入会月');
   }
-
-  // コピー後に旧URLが残っていても、現デプロイURLを優先して使う
-  var webAppUrl = resolveWebAppBaseUrl_();
-  var parentPortalBase = resolveParentPortalBaseUrl_();
-
-  // URLリストシートを作成（既存なら上書き）
-  var listShName = 'URLリスト';
-  var listSh = ss.getSheetByName(listShName);
-  if (!listSh) {
-    listSh = ss.insertSheet(listShName);
-  } else {
-    listSh.clearContents();
-  }
-
-  var headers = ['studentId', '氏名', '閲覧URL', '短縮URL'];
-  listSh.getRange(1, 1, 1, headers.length).setValues([headers]);
 
   var master = loadMasterRecords_();
-  var rows = [];
-  var disabledCount = 0;
+  var stats = {
+    added: 0,
+    shortened: 0,
+    skipped: 0,
+    disabledCount: 0,
+    tokensIssued: 0,
+    addedIds: []
+  };
+
   for (var i = 0; i < master.length; i++) {
     var st = master[i];
     if (!st.studentId) continue;
-    var url = '';
     if (st.tokenDisabled) {
-      disabledCount++;
-      url = '（token無効のため発行対象外）';
-    } else {
-      url = buildStudentPublicViewUrl_(st.viewToken, parentPortalBase, webAppUrl);
+      stats.disabledCount++;
+      continue;
     }
-    rows.push([st.studentId, st.name, url]);
+    var r = ensureUrlListEntryForStudent_(st.studentId);
+    if (r.added) {
+      stats.added++;
+      stats.addedIds.push(st.studentId + ' ' + st.name);
+    }
+    if (r.shortened) stats.shortened++;
+    if (r.tokenIssued) stats.tokensIssued++;
+    if (r.skipped) stats.skipped++;
   }
 
-  if (rows.length > 0) {
-    listSh.getRange(2, 1, rows.length, 3).setValues(rows);
-    // URL列を広げて見やすく
-    listSh.setColumnWidth(3, 500);
+  sortUrlListByStudentId_();
+  return stats;
+}
+
+/** URLリストのデータ行を studentId 順に並べる（行ごとのURLはそのまま） */
+function sortUrlListByStudentId_() {
+  var listSh = getOrCreateUrlListSheet_();
+  var last = listSh.getLastRow();
+  if (last < 3) return;
+  var width = Math.max(listSh.getLastColumn(), 4);
+  listSh.getRange(2, 1, last - 1, width).sort({ column: 1, ascending: true });
+}
+
+/**
+ * メニューなしで不足URLを補完する（clasp run / トリガー用）。
+ * 既存の閲覧URL・viewToken は変更しない。
+ */
+function backfillMissingStudentUrls_() {
+  var triggerInstalled = false;
+  try {
+    if (typeof installAuthorizedOnEditTrigger_ === 'function') {
+      triggerInstalled = installAuthorizedOnEditTrigger_();
+    }
+  } catch (e) {
+    Logger.log('編集トリガー登録: ' + e);
   }
 
+  var stats = syncMissingStudentUrls_();
+  var statusFixed = [];
+  try {
+    if (typeof repairEnrollmentStatusIdMismatch_ === 'function') {
+      statusFixed = repairEnrollmentStatusIdMismatch_();
+    }
+  } catch (e2) {
+    Logger.log('入会ステータスID補正: ' + e2);
+  }
+
+  return {
+    added: stats.added,
+    addedIds: stats.addedIds,
+    shortened: stats.shortened,
+    skipped: stats.skipped,
+    tokensIssued: stats.tokensIssued,
+    statusFixed: statusFixed,
+    triggerInstalled: triggerInstalled
+  };
+}
+
+function exportStudentUrls_() {
+  var ss = getSpreadsheet_();
+  var triggerInstalled = false;
+  try {
+    if (typeof installAuthorizedOnEditTrigger_ === 'function') {
+      triggerInstalled = installAuthorizedOnEditTrigger_();
+    }
+  } catch (e) {
+    Logger.log('編集トリガー登録: ' + e);
+  }
+  var statusFixed = [];
+  try {
+    if (typeof repairEnrollmentStatusIdMismatch_ === 'function') {
+      statusFixed = repairEnrollmentStatusIdMismatch_();
+    }
+  } catch (e2) {
+    Logger.log('入会ステータスID補正: ' + e2);
+  }
+  var stats = syncMissingStudentUrls_();
+  var added = stats.added;
+  var skipped = stats.skipped;
+  var disabledCount = stats.disabledCount;
+  var tokensIssued = stats.tokensIssued;
+
+  var listSh = getOrCreateUrlListSheet_();
   ss.setActiveSheet(listSh);
+
+  var webAppUrl = resolveWebAppBaseUrl_();
+  var parentPortalBase = resolveParentPortalBaseUrl_();
 
   if (!webAppUrl && !parentPortalBase) {
     SpreadsheetApp.getUi().alert(
-      'URLリストを出力しました。\n\n' +
+      'URLリストの不足分を確認しました。\n\n' +
         '⚠ 閲覧URLのベースが未登録です。\n\n' +
         '・Vercel の保護者画面を使う場合: 設定シートの「保護者ポータルURL」に https://（あなた）.vercel.app まで入力（末尾スラッシュなし）\n' +
         '・従来の GAS 画面のままにする場合: 「WebアプリURL」に …/exec を登録\n\n' +
-        '登録後、本メニューを再実行してください。'
+        '登録後、本メニューを再実行してください。\n' +
+        '※ 既存行のURLは変更していません。'
     );
-  } else {
-    SpreadsheetApp.getUi().alert(
-      'URLリストを「URLリスト」シートに出力しました（' + rows.length + '名）。\n\n' +
-        (parentPortalBase
-          ? '※閲覧URLは保護者ポータル形式（/student/トークン）です。Vercel 側の GAS_STUDENT_API_BASE_URL も設定してください。\n\n'
-          : '') +
-        '各生徒のURLを LINE・メール等でお知らせください。' +
-        (disabledCount ? ('\n\n※ token無効の生徒: ' + disabledCount + '名（URL未発行）') : '') +
-        ((fix.regenerated || fix.duplicated)
-          ? ('\n\n※ token補正: ' + fix.regenerated + '件（重複検出 ' + fix.duplicated + '件）')
-          : '')
-    );
+    return;
   }
+
+  SpreadsheetApp.getUi().alert(
+    'URLリストの不足分だけ追加しました。既存の閲覧URLは変更していません。\n\n' +
+      '　追加 : ' + added + ' 名\n' +
+      (stats.addedIds.length ? '　追加した生徒 : ' + stats.addedIds.join('、') + '\n' : '') +
+      '　既存スキップ : ' + skipped + ' 名\n' +
+      (tokensIssued ? '　新規トークン発行 : ' + tokensIssued + ' 件\n' : '') +
+      (disabledCount ? '　token無効（対象外）: ' + disabledCount + ' 名\n' : '') +
+      (statusFixed.length ? '　入会受付のID表記を修正 : ' + statusFixed.join('、') + '\n' : '') +
+      (parentPortalBase
+        ? '\n新規行の閲覧URLは、保護者ポータルの /student/8文字 です。'
+        : '')
+  );
 }
 
 /**
@@ -474,8 +723,8 @@ function repairUrlListBaseUrlToCurrentDeploy_() {
     SpreadsheetApp.getUi().alert(
       '閲覧URL のベースを現在のデプロイに差し替えました（' +
         fixed +
-        '件）。設定シートの WebアプリURL も更新済みです。\n\n' +
-        'D列（短縮URL）はクリアしました。「短縮URLを一括生成」を実行してください。'
+        '件）。\n\n' +
+        base
     );
   } else {
     SpreadsheetApp.getUi().alert(

@@ -8,7 +8,7 @@
  *   - 翌月からコース変更（週1→週2、曜日変更など）
  *   - 月途中での新規入会（次月分から名簿に反映）
  *   - 休会（名簿に残るが全セルグレー・人数には含む）
- *   - 退会（名簿から完全に非表示）
+ *   - 退会（名簿からは非表示。残振替消化の特例は FormHandler 側で明示「出席」のみ記録）
  */
 
 var CHANGES_SHEET_NAME = 'メンバー変更予定';
@@ -114,18 +114,17 @@ function isWithdrawnEnrollmentStatus_(status) {
 }
 
 /**
- * 指定月に有効な生徒リストを返す
+ * 指定月時点の生徒（在籍・休会・退会すべて）を合成して返す
  *
  * 処理順:
  *   1. 生徒マスタを読み込む（入会月フィルタ適用）
  *   2. 変更予定シートから「指定月以前の最新変更」をオーバーレイ
- *   3. 退会者を除外
  *
  * @param {number} year
  * @param {number} month
- * @returns {Array<Object>} 有効な生徒オブジェクト（enrollmentStatus フィールド付き）
+ * @returns {Array<Object>} enrollmentStatus 付き生徒オブジェクト
  */
-function getStudentsForMonth_(year, month) {
+function buildEffectiveStudentsForMonth_(year, month) {
   var base    = loadMasterRecords_();
   var changes = loadScheduledChanges_();
 
@@ -144,13 +143,9 @@ function getStudentsForMonth_(year, month) {
     if (isNewer) latestMap[ch.studentId] = ch;
   }
 
-  // マスタ生徒に変更を適用
-  var existingIds = {};
   var result = [];
 
   base.forEach(function(st) {
-    existingIds[st.studentId] = true;
-
     // ── 入会月チェック: まだ入会していない生徒は除外 ──────
     if (st.enrollMonth) {
       var em = parseApplyMonth_(st.enrollMonth);
@@ -181,7 +176,6 @@ function getStudentsForMonth_(year, month) {
       if (ch.status)               effective.enrollmentStatus = ch.status;
     }
 
-    if (isWithdrawnEnrollmentStatus_(effective.enrollmentStatus)) return;
     result.push(effective);
   });
 
@@ -189,6 +183,33 @@ function getStudentsForMonth_(year, month) {
   // → 新規入会は 新規入会受付シート→生徒マスタ の流れで完結させるため除外
 
   return result;
+}
+
+/**
+ * 指定月に有効な生徒リストを返す（退会者は除外＝名簿・通常出欠の対象）
+ *
+ * @param {number} year
+ * @param {number} month
+ * @returns {Array<Object>} 有効な生徒オブジェクト（enrollmentStatus フィールド付き）
+ */
+function getStudentsForMonth_(year, month) {
+  return buildEffectiveStudentsForMonth_(year, month).filter(function(st) {
+    return !isWithdrawnEnrollmentStatus_(st.enrollmentStatus);
+  });
+}
+
+/**
+ * 指定月時点で退会扱いの生徒
+ * 名簿には出さない。フォームで明示「出席／振替出席」のときだけ振替消化する特例用。
+ *
+ * @param {number} year
+ * @param {number} month
+ * @returns {Array<Object>}
+ */
+function getWithdrawnStudentsForMonth_(year, month) {
+  return buildEffectiveStudentsForMonth_(year, month).filter(function(st) {
+    return isWithdrawnEnrollmentStatus_(st.enrollmentStatus);
+  });
 }
 
 /**
@@ -296,7 +317,9 @@ function buildDaySummary_(sheet, year, month, students) {
 
   // ── 旧データをクリア（生徒数変化時に残留するゴミ行を除去）──
   // startRow（サマリー先頭行）以降のみを広めにクリアし、学生行は絶対に触らない
-  sheet.getRange(startRow, startCol, targetDays.length + 8, colCount)
+  var summaryClear = sheet.getRange(startRow, startCol, targetDays.length + 8, colCount);
+  try { summaryClear.breakApart(); } catch (e) {}
+  summaryClear
     .clearContent()
     .clearFormat()
     .setBackground('#ffffff');
@@ -400,7 +423,7 @@ function initChangesSheet_() {
     ['', '', '山田太郎', '2026/6', '月,木', '週2', '在籍', 'コース変更（週1→週2）'],
     ['', '', '新入生 花子', '2026/6', '火', '週1', '在籍', '新規入会（マスタ未登録でもOK）'],
     ['', '', '鈴木次郎', '2026/6', '', '', '休会', '6月のみ休会。曜日は変更なし'],
-    ['', '', '佐藤三郎', '2026/7', '', '', '退会', '7月から退会・名簿に表示されなくなる']
+    ['', '', '佐藤三郎', '2026/7', '', '', '退会', '7月から退会・名簿非表示（残振替はフォーム明示出席のみ消化可）']
   ];
   sh.getRange(2, 1, exampleRows.length, headers.length).setValues(exampleRows);
 
@@ -490,37 +513,54 @@ function setNameDropdown_(sh) {
 }
 
 // =============================================
-// 生徒ID自動生成
+// 生徒ID自動生成・連番整理
 // =============================================
 
 /**
- * 生徒マスタの既存IDを読み取り、次の連番IDを生成する
- * 形式: S001, S002, ... （現在の最大番号 +1）
+ * 生徒マスタの既存IDから、次に使う番号を決める
+ * 欠番があればそこを埋める（例: S024,S026 なら次は S025）
+ * 欠番がなければ最大+1
  *
  * @returns {string} 例: "S024"
  */
 function generateNextStudentId_() {
+  var used = collectMasterStudentIdNumbers_();
+  var n = 1;
+  while (used[n]) n++;
+  return formatStudentId_(n);
+}
+
+/**
+ * マスタ上の S### 番号を集合で返す { 1: true, 24: true, ... }
+ */
+function collectMasterStudentIdNumbers_() {
+  var used = {};
   var ss = getSpreadsheet_();
   var masterSh = ss.getSheetByName(CONFIG.SHEET.MASTER);
-  if (!masterSh || masterSh.getLastRow() < 2) return 'S001';
+  if (!masterSh || masterSh.getLastRow() < 2) return used;
 
   var lastRow = masterSh.getLastRow();
   var idValues = masterSh
     .getRange(2, CONFIG.MASTER_COL.STUDENT_ID, lastRow - 1, 1)
     .getValues();
 
-  var maxNum = 0;
   idValues.forEach(function(row) {
     var id = String(row[0] || '').trim();
     var m = id.match(/^[Ss](\d+)$/);
-    if (m) {
-      var n = parseInt(m[1], 10);
-      if (n > maxNum) maxNum = n;
-    }
+    if (m) used[parseInt(m[1], 10)] = true;
   });
+  return used;
+}
 
-  var nextNum = maxNum + 1;
-  return 'S' + String(nextNum).padStart(3, '0'); // 例: S001, S024
+function formatStudentId_(num) {
+  return 'S' + String(num).padStart(3, '0');
+}
+
+/**
+ * 生徒IDの振り直しはしない。既存の生徒ID・閲覧URLを維持する。
+ */
+function renumberMasterStudentIdsSequential_() {
+  throw new Error('生徒IDの振り直しは停止しています。既存の生徒IDと閲覧URLを維持します。');
 }
 
 // =============================================
@@ -601,12 +641,30 @@ function addNewStudentWizard_() {
     return;
   }
 
+  var reserved = buildReservedTokenMap_(
+    masterSh,
+    masterSh.getLastRow(),
+    CONFIG.MASTER_COL.STUDENT_ID,
+    CONFIG.MASTER_COL.VIEW_TOKEN
+  );
+  var newToken = generateUniqueToken_(reserved);
+
   // マスタ列順: studentId / 氏名 / コース / レギュラー曜日 / 初期残振替 / viewToken / token無効 / メモ / 学年
-  masterSh.appendRow([newId, name, course, days, 0, '', '', '', grade]);
+  masterSh.appendRow([newId, name, course, days, 0, newToken, '', '', grade]);
 
   // 変更予定シートのプルダウンを更新
   var changesSh = ss.getSheetByName(CHANGES_SHEET_NAME);
   if (changesSh) setNameDropdown_(changesSh);
+
+  var urlNote = '';
+  try {
+    var urlRes = ensureUrlListEntryForStudent_(newId);
+    if (urlRes && urlRes.added) {
+      urlNote = '\nURLリストに閲覧URLを追加しました。';
+    }
+  } catch (urlErr) {
+    Logger.log('ウィザード後のURLリスト追加: ' + urlErr);
+  }
 
   ui.alert(
     '✅ 新規生徒を追加しました\n\n' +
@@ -615,8 +673,8 @@ function addNewStudentWizard_() {
     '学年    : ' + (grade || '（未入力）') + '\n' +
     '曜日    : ' + days + '\n' +
     'コース  : ' + (course || '（未入力）') + '\n\n' +
-    '生徒マスタに追加されました。\n' +
-    'トークン発行・URL出力は「⚙️ 初期設定・管理」メニューから行ってください。'
+    '生徒マスタに追加され、viewToken も発行済みです。' +
+    urlNote
   );
 }
 
@@ -651,7 +709,8 @@ function dispatchPanelFunc_(funcName) {
     'updateSummary':                updateSummary,
     'checkMissing':                 checkMissing,
     'processAllPendingEnrollments_': processAllPendingEnrollments_,
-    'recreateCurrentMonthRoster_':  recreateCurrentMonthRoster_
+    'recreateCurrentMonthRoster_':  recreateCurrentMonthRoster_,
+    'rebuildAllRosterLayouts':      rebuildAllRosterLayouts
   };
   var fn = dispatch[funcName];
   if (fn) {
@@ -659,6 +718,33 @@ function dispatchPanelFunc_(funcName) {
   } else {
     throw new Error('未定義のパネル関数: ' + funcName);
   }
+}
+
+/**
+ * 権限付きの編集トリガー。入会・マスタ編集のあと、URLリストの不足分だけ足す。
+ */
+function onEditAuthorized_(e) {
+  if (!e || !e.range) return;
+  var sheetName = e.range.getSheet().getName();
+  if (sheetName !== CONFIG.SHEET.MASTER && sheetName !== NEW_ENROLLMENT_SHEET_NAME) return;
+  try {
+    syncMissingStudentUrls_();
+  } catch (err) {
+    Logger.log('URL補完: ' + err);
+  }
+}
+
+/** 同じハンドラが無ければ、権限付き onEdit を1つ登録する。新規登録したら true */
+function installAuthorizedOnEditTrigger_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'onEditAuthorized_') return false;
+  }
+  ScriptApp.newTrigger('onEditAuthorized_')
+    .forSpreadsheet(getSpreadsheet_().getId())
+    .onEdit()
+    .create();
+  return true;
 }
 
 function onEdit(e) {
@@ -703,28 +789,63 @@ function onEdit(e) {
     return;
   }
 
-  // ── 生徒マスタ: 氏名入力 → 生徒ID自動付与 ─────────────
+  // ── 生徒マスタ: 氏名入力 → 生徒ID自動付与 / 名簿同期 ───
   if (sheetName === CONFIG.SHEET.MASTER) {
-    if (col === CONFIG.MASTER_COL.NAME && row > 1) {
+    if (row <= 1) return;
+
+    var masterSyncCols = [
+      CONFIG.MASTER_COL.NAME,
+      CONFIG.MASTER_COL.COURSE,
+      CONFIG.MASTER_COL.REGULAR_WEEKDAYS,
+      CONFIG.MASTER_COL.ENROLL_MONTH
+    ];
+    if (masterSyncCols.indexOf(col) < 0) return;
+
+    if (col === CONFIG.MASTER_COL.NAME) {
       var masterName = String(e.value || '').trim();
       if (!masterName) return;
 
       var idCell = sheet.getRange(row, CONFIG.MASTER_COL.STUDENT_ID);
       // すでにIDが入っている場合は上書きしない
-      if (String(idCell.getValue() || '').trim()) return;
+      if (String(idCell.getValue() || '').trim()) {
+        scheduleAttendanceSyncAfterMemberEdit_();
+        return;
+      }
 
-      idCell.setValue(generateNextStudentId_());
+      var issuedId = generateNextStudentId_();
+      idCell.setValue(issuedId);
+      // viewToken が空なら発行（既存トークンは触らない）
+      var tokCell = sheet.getRange(row, CONFIG.MASTER_COL.VIEW_TOKEN);
+      if (!normalizeToken_(tokCell.getValue())) {
+        var reserved = buildReservedTokenMap_(
+          sheet,
+          sheet.getLastRow(),
+          CONFIG.MASTER_COL.STUDENT_ID,
+          CONFIG.MASTER_COL.VIEW_TOKEN
+        );
+        tokCell.setValue(generateUniqueToken_(reserved));
+      }
+      try {
+        ensureUrlListEntryForStudent_(issuedId);
+      } catch (urlErr) {
+        Logger.log('マスタ追加後のURLリスト追加: ' + urlErr);
+      }
     }
+
+    scheduleAttendanceSyncAfterMemberEdit_();
     return;
   }
 
   // ── 新規入会受付シート: 必須3項目入力完了 → 自動処理 ───
   if (sheetName === NEW_ENROLLMENT_SHEET_NAME) {
     if (row < NE_DATA_START_ROW) return; // ヘッダー・説明行は無視
+    // 処理状況・生徒ID列の編集では起動しない（二重起動の温床だった）
+    if (!NE_TRIGGER_COLS[col]) return;
 
-    // 処理済みチェック
+    // 処理済み／処理中／生徒ID済みはスキップ（ID付き「処理済み」も対象）
     var neStatus = String(sheet.getRange(row, NE_COL.STATUS).getValue() || '').trim();
-    if (neStatus === NE_STATUS_DONE) return;
+    var neExistingId = String(sheet.getRange(row, NE_COL.STUDENT_ID).getValue() || '').trim();
+    if (isEnrollmentProcessedStatus_(neStatus) || neExistingId) return;
 
     // 必須3項目がすべて入力されたら自動処理
     var neName = String(sheet.getRange(row, NE_COL.NAME).getValue()         || '').trim();

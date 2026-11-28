@@ -1,3 +1,11 @@
+/** 兄弟ページの1人分（保護者向け残数。0未満は出さない） */
+export type StudentMemberPayload = {
+  name: string;
+  remainingMain: string;
+  remainingSuffix: string;
+  remainingHasUnit: boolean;
+};
+
 /** GAS ?format=json の返却（フィールド名・意味は GAS 側に合わせる） */
 export type StudentApiPayload = {
   ok: boolean;
@@ -14,6 +22,7 @@ export type StudentApiPayload = {
     bearLeftUrl: string;
     bearRightUrl: string;
   };
+  members?: StudentMemberPayload[];
 };
 
 function gasBase(): string {

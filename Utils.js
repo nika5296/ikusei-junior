@@ -66,13 +66,35 @@ function toDateOnly_(d) {
 }
 
 /**
- * 氏名照合用（全角スペースを半角に揃え、連続空白を1つに）
+ * 氏名照合用
+ * - よくある互換漢字を統一（﨑→崎・髙→高 など）
+ * - 可能なら NFKC
+ * - 全角スペースを半角に揃え、連続空白を1つに
  */
 function normalizeNameForMatch_(s) {
-  return String(s == null ? '' : s)
+  var t = String(s == null ? '' : s);
+  // CJK互換漢字・異体の吸収（氏名でよく衝突する字）
+  t = t
+    .replace(/\uFA11/g, '\u5D0E') // 﨑 → 崎
+    .replace(/\u9AD9/g, '\u9AD8') // 髙 → 高
+    .replace(/\uFA10/g, '\u585A') // 塚 → 塚
+    .replace(/\u6DF5/g, '\u6E15'); // 淵 → 渕
+  try {
+    if (typeof t.normalize === 'function') t = t.normalize('NFKC');
+  } catch (e) {
+    // Apps Script 古いランタイム向けフォールバック（通常は到達しない）
+  }
+  return t
     .replace(/\u3000/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * スペースを除いた照合キー（「松川晋次郎」と「松川　晋次郎」を同一視）
+ */
+function compactNameForMatch_(s) {
+  return normalizeNameForMatch_(s).replace(/[\s\u3000]/g, '');
 }
 
 /**
@@ -128,7 +150,7 @@ function extractNameFromFormHeader_(header) {
 }
 
 /**
- * 1行目から列インデックスへ（生徒列の別名・空白正規化込み）
+ * 1行目から列インデックスへ（生徒列の別名・空白正規化・スペース無視キー込み）
  */
 function buildFormHeaderToIndex_(headers) {
   var map = {};
@@ -136,6 +158,8 @@ function buildFormHeaderToIndex_(headers) {
     var k = normalizeNameForMatch_(key);
     if (!k) return;
     if (map[k] === undefined) map[k] = colIdx;
+    var compact = compactNameForMatch_(k);
+    if (compact && map[compact] === undefined) map[compact] = colIdx;
   }
   for (var c = 0; c < headers.length; c++) {
     var raw = String(headers[c] == null ? '' : headers[c]).trim();
@@ -152,6 +176,8 @@ function findStudentColumnInFormHeaders_(headerToIndex, studentName) {
   if (headerToIndex[name] !== undefined) return headerToIndex[name];
   var n = normalizeNameForMatch_(name);
   if (n && headerToIndex[n] !== undefined) return headerToIndex[n];
+  var compact = compactNameForMatch_(name);
+  if (compact && headerToIndex[compact] !== undefined) return headerToIndex[compact];
   return undefined;
 }
 

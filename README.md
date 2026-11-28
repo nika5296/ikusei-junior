@@ -201,15 +201,18 @@ Next.js アプリは **`parent-portal/`** にあります。このリポジト�
 
 | ファイル | 役割 |
 |----------|------|
-| `Config.gs` | 定数・設定キー |
-| `Utils.gs` | 日付・曜日ユーティリティ |
-| `Setup.gs` | 初期化・メニュー・トリガー登録 |
-| `Master.gs` | マスタ読込・トークン |
-| `FormHandler.gs` | フォーム回答→出欠ログ |
-| `Aggregation.gs` | 集計 |
-| `WebApp.gs` / `WebApp.html` | 保護者向けページ |
-| `Alerts.gs` | 未入力メール |
-| `LegacyImport.gs` | 既存表からのドラフト取込 |
+| `Config.js` | 定数・設定キー |
+| `Utils.js` | 日付・曜日ユーティリティ |
+| `Set up.js` | 初期化・メニュー・トリガー登録 |
+| `Master.js` | マスタ読込・トークン |
+| `FormHandler.js` | フォーム回答→出欠ログ |
+| `Aggregation.js` | 振替残の計算 |
+| `SiblingShare.js` | 兄弟の振替融通 |
+| `RosterManager.js` | 月別名簿（表示） |
+| `MemberChanges.js` | 休会・復会・生徒IDの自動入力 |
+| `Automation.js` | 朝9時と更新の一本化 |
+| `WebApp（スクリプト）.js` / `WebApp.html` | 保護者向けAPIと予備画面 |
+| `UrlShortener.js` | 作成時の `/student/8文字` URL |
 
 ---
 

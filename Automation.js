@@ -1,12 +1,13 @@
 /**
- * 自動化トリガー・マスタ／変更シート編集後の名簿同期
+ * 自動化トリガー
  *
  * installScheduledAutomationTriggers_ を1回実行すると次が登録されます:
- *   - フォーム送信時 → onFormSubmit（ログ・集計シート・名簿・名簿集計列）
- *   - 毎朝9時（東京）→ morningBatch9am_（月末の翌月シート作成・ログ反映・集計・前日未入力メール）
+ *   - フォーム送信時 → onFormSubmit（ログを1行に整理 → 集計 → 名簿）
+ *   - 毎朝9時（東京）→ morningBatch9am_（足りない名簿の作成と、同じ更新）
+ * 未入力メールは送らない。
  */
 
-/** 一本化時に削除する既存トリガーのハンドラ名（手動で別用途に付けた同名は消えます） */
+/** 一本化時に削除する既存トリガーのハンドラ名 */
 var AUTOMATION_TRIGGER_HANDLERS = [
   'onFormSubmit',
   'morningBatch9am_',
@@ -23,12 +24,25 @@ var MEMBER_EDIT_SYNC_THROTTLE_MS = 90000;
 /**
  * 推奨: 自動化用トリガーを一式で登録し直す（既存の上記ハンドラは削除してから再作成）
  */
-function installScheduledAutomationTriggers_() {
+function listAutomationTriggers_() {
+  return ScriptApp.getProjectTriggers().map(function(t) {
+    return {
+      handler: t.getHandlerFunction(),
+      eventType: String(t.getEventType())
+    };
+  });
+}
+
+/**
+ * 画面なしでトリガーを揃える。同じハンドラは消してから1つだけ作る。
+ * フォーム送信、毎朝9時、メンバー編集時のURL補完。未入力メールは登録しない。
+ */
+function installScheduledAutomationTriggersHeadless_() {
   var existing = ScriptApp.getProjectTriggers();
   for (var i = 0; i < existing.length; i++) {
-    var t = existing[i];
-    if (AUTOMATION_TRIGGER_HANDLERS.indexOf(t.getHandlerFunction()) >= 0) {
-      ScriptApp.deleteTrigger(t);
+    var handler = existing[i].getHandlerFunction();
+    if (AUTOMATION_TRIGGER_HANDLERS.indexOf(handler) >= 0 || handler === 'onEditAuthorized_') {
+      ScriptApp.deleteTrigger(existing[i]);
     }
   }
 
@@ -45,18 +59,66 @@ function installScheduledAutomationTriggers_() {
     .onFormSubmit()
     .create();
 
-  SpreadsheetApp.getUi().alert(
-    '自動化トリガーを登録しました（' +
-      CONFIG.TIMEZONE +
-      '）。\n\n' +
-      '【フォーム送信のたび】\n' +
-      '出欠ログ → 集計シート（振替残など）→ 各月名簿へ反映 → 名簿の欠席・振替列も更新\n\n' +
-      '【毎朝9時】\n' +
-      '（期末のみ）翌月名簿シート作成 → ログを名簿へ → 集計更新 → 前日の名簿未入力があればメール（名簿で送らない場合のみフォーム未回答アラート）\n\n' +
-      '【メンバー変更予定・新規入会】\n' +
-      '編集後、自動で名簿を同期します（約90秒に1回まで）。\n\n' +
-      '※旧「毎朝7時・8時」トリガーは削除済みです。再登録が必要なら本メニューを再実行してください。'
-  );
+  ScriptApp.newTrigger('onEditAuthorized_')
+    .forSpreadsheet(ssId)
+    .onEdit()
+    .create();
+
+  return listAutomationTriggers_();
+}
+
+function installScheduledAutomationTriggers_() {
+  var listed = installScheduledAutomationTriggersHeadless_();
+  try {
+    SpreadsheetApp.getUi().alert(
+      '自動化トリガーを登録しました（' +
+        CONFIG.TIMEZONE +
+        '）。\n\n' +
+        '【フォーム送信のたび】\n' +
+        'その月の名簿と振替残を更新します。\n\n' +
+        '【毎朝9時】\n' +
+        '今月・来月・再来月の名簿が無ければ作成し、全体を更新します。\n' +
+        '未入力メールは送りません。\n\n' +
+        '【メンバー変更予定・新規入会】\n' +
+        '編集後、今月〜再来月の名簿を同期します（約90秒に1回まで）。'
+    );
+  } catch (uiErr) {
+    Logger.log(uiErr);
+  }
+  return listed;
+}
+
+/**
+ * 読み取り専用。生徒ID・初期残・振替残と、登録中のトリガーを返す。
+ * トークンとURLは返さない。
+ */
+function exportOpsSnapshot_() {
+  var summarySh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.SUMMARY);
+  var summaryValues = summarySh ? summarySh.getDataRange().getValues() : [];
+  var summary = [];
+  for (var i = 1; i < summaryValues.length; i++) {
+    var id = String(summaryValues[i][CONFIG.SUMMARY_COL.STUDENT_ID - 1] || '').trim();
+    if (!id) continue;
+    summary.push({
+      id: id,
+      gen: Number(summaryValues[i][CONFIG.SUMMARY_COL.GENERATED - 1]) || 0,
+      use: Number(summaryValues[i][CONFIG.SUMMARY_COL.CONSUMED - 1]) || 0,
+      rem: Number(summaryValues[i][CONFIG.SUMMARY_COL.REMAINING - 1]) || 0,
+      adj: Number(summaryValues[i][CONFIG.SUMMARY_COL.SIBLING_ADJUSTED - 1]) || 0
+    });
+  }
+  var master = loadMasterRecords_();
+  return {
+    triggers: listAutomationTriggers_(),
+    students: master.map(function(m) {
+      return {
+        id: m.studentId,
+        opening: m.openingBalance,
+        tokenLength: String(m.viewToken || '').length
+      };
+    }),
+    summary: summary
+  };
 }
 
 /**
@@ -65,16 +127,10 @@ function installScheduledAutomationTriggers_() {
 function morningBatch9am_() {
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
-    autoCreateNextMonths();
-    ensureSheets_internal_({ rebuildLayout: false });
-    updateFromLog();
-    recomputeSummary_();
-    updateSummary();
-    var rosterMailSent = checkMissing();
-    if (!rosterMailSent) {
-      dailyAttendanceAlert_();
-    }
+    lock.waitLock(120000);
+    ensureRosterSheetsExist_();
+    backfillUnprocessedFormRowsCore_();
+    refreshAttendanceCore_();
   } catch (err) {
     Logger.log('morningBatch9am_: ' + err);
     try {
@@ -85,22 +141,41 @@ function morningBatch9am_() {
   }
 }
 
-/** @deprecated 旧8時トリガー互換（morningBatch9am_ へ委譲） */
+/** 旧8時トリガーが残っていても、9時と同じ更新だけ行う */
 function morningBatch8am_() {
   morningBatch9am_();
 }
 
 /**
- * 生徒マスタ／変更予定／新規入会の反映後に名簿・集計を揃える
+ * 生徒マスタ／変更予定／新規入会の反映後に、今月〜再来月の名簿と振替残を揃える
  */
 function syncAttendanceBooksAfterMemberChange_() {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
     ensureSheets_internal_({ rebuildLayout: true });
-    updateFromLog();
-    recomputeSummary_();
-    updateSummary();
+    refreshAttendanceCore_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * ログを1行に整理し、振替残を再計算し、名簿へ描く。
+ * 呼び出し側がすでにロックを持っているとき用。
+ */
+function refreshAttendanceCore_(opt) {
+  compactAttendanceLog_();
+  recomputeSummaryCore_();
+  updateFromLog(opt || null);
+}
+
+/** メニュー・操作パネル用。ロックを取ってから更新する。 */
+function refreshAttendance_() {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
+    refreshAttendanceCore_();
   } finally {
     lock.releaseLock();
   }

@@ -88,7 +88,8 @@ var CONFIG = {
     TOKEN_DISABLED: 7,
     NOTE: 8,
     GRADE: 9,         // 学年（例: 中1 / 5 / 中3）。列9が空の場合は空欄表示
-    ENROLL_MONTH: 10  // 入会月（例: 2026/5）。空の場合は制限なし（全月対象）
+    ENROLL_MONTH: 10, // 入会月（例: 2026/5）。空の場合は制限なし（全月対象）
+    SIBLINGS: 11      // 兄弟の氏名（カンマ区切り）。お互いの行に名前がある人だけ融通する
   },
 
   /** 出欠ログ列 */
@@ -112,8 +113,11 @@ var CONFIG = {
     NAME: 2,
     GENERATED: 3,
     CONSUMED: 4,
-    REMAINING: 5,
-    UPDATED_AT: 6
+    REMAINING: 5,       // 本人だけの残（融通前）
+    UPDATED_AT: 6,
+    SIBLING_SHARE: 7,   // 誰から何回受けたか / 誰へ何回出したか
+    SIBLING_SHORTAGE: 8, // 融通後も残る不足回数
+    SIBLING_ADJUSTED: 9  // 融通後の残（不足ならマイナス）
   },
 
   STATUS: {
