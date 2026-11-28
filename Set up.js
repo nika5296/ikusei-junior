@@ -4,76 +4,59 @@
 
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
-  ui.createMenu('育成出欠V1')
-
-    // ── 一括更新（最上位に配置）──────────────────────────
-    .addItem('🚀 一括更新（全処理）', 'runAllUpdates_')
+  ui.createMenu('育成出欠')
+    .addItem('今すぐ同期', 'syncFromMenu_')
+    .addItem('新規入会受付を開く', 'openEnrollmentFromMenu_')
+    .addItem('メンバー変更予定を開く', 'openMemberChangesFromMenu_')
+    .addItem('同期状況を確認', 'showSyncStatusFromMenu_')
     .addSeparator()
-
-    // ── 月別出欠名簿 ──────────────────────────────────────
-    .addSubMenu(ui.createMenu('📋 月別出欠名簿')
-      .addItem('今月・来月・再来月の名簿シートを確認/作成', 'ensureSheets')
-      .addItem('名簿をログから更新（全月）', 'updateFromLog')
-      .addItem('集計を更新（全月）', 'updateSummary')
-      .addItem('未入力チェック・アラート（当月）', 'checkMissing')
-      .addSeparator()
-      .addItem('今月の名簿シートを再作成', 'recreateCurrentMonthRoster_')
-    )
-
-    // ── 生徒管理 ──────────────────────────────────────────
-    .addSeparator()
-    .addSubMenu(ui.createMenu('👤 生徒管理')
-      .addItem('【新規入会】入会受付シートを作成/設定', 'initNewEnrollmentSheet_')
-      .addItem('未処理の入会申込を一括処理', 'processAllPendingEnrollments_')
-      .addSeparator()
-      .addItem('変更予定シートを作成/設定（プルダウン付き）', 'initChangesSheet_')
-      .addItem('氏名プルダウンをマスタの最新状態に更新', 'refreshNameDropdown_')
-      .addItem('生徒IDを氏名から一括補完（未入力行）', 'fillChangeSheetNames_')
-    )
-
-    // ── 初期設定・管理（日運用で使う項目に絞る）──────────
-    .addSeparator()
-    .addSubMenu(ui.createMenu('⚙️ 初期設定・管理')
-      .addItem('操作パネルシートを作成/更新', 'initControlPanel_')
-      .addSeparator()
-      .addItem('🔧 不足シートを追加（既存データを保持）', 'repairMissingSheets_')
-      .addItem('シートを初期化（全シート＋ヘッダー・データ消去）⚠', 'initializeSheets_')
-      .addItem('新規スプレッドシートを別ファイルで作成', 'createNewSpreadsheetForProject_')
-      .addSeparator()
-      .addItem('閲覧トークンを再生成（選択行のみ）', 'regenerateTokensForSelection_')
-      .addItem('URLリストを出力（設定の保護者ポータルURLどおり）', 'exportStudentUrls_')
-      .addItem('本番Vercelを設定に書き込み→URLリスト', 'registerDefaultParentPortalUrlAndExportUrls_')
-      .addItem('短縮URLを一括生成', 'shortenAllStudentUrls_')
-      .addSeparator()
-      .addItem('GASのWebアプリURL（…/exec）を設定シートに登録', 'syncDeployedWebAppUrlToSettingsSheet_')
-      .addSeparator()
-      .addItem('複製ブック用: Webアプリのデータ参照先をこのブックに', 'registerWebAppDataSpreadsheetFromActive_')
-      .addItem('データ参照先の上書きを解除', 'clearWebAppDataSpreadsheetOverride_')
-      .addSeparator()
-      .addItem('既存表取込シート → 生徒マスタに追記', 'importLegacyRowsToMaster_')
-    )
-
-    // ── 集計・復旧・開発（メンテ・テンプレ用はここへ）───
-    .addSeparator()
-    .addSubMenu(ui.createMenu('🔧 集計・復旧・開発')
-      .addItem('振替集計を再計算（全員）', 'recomputeSummary_')
-      .addItem('フォーム回答の全行を再処理（ログ再構築）', 'reprocessAllFormRows_')
-      .addItem('フォーム回答の最終行を再処理', 'reprocessLastFormRow_')
-      .addItem('【診断】シート名一覧を表示', 'debugListSheetNames_')
-      .addSeparator()
-      .addItem('URLリストの閲覧URLを現在の…/execに差し替え（token維持）', 'repairUrlListBaseUrlToCurrentDeploy_')
-      .addSeparator()
-      .addItem('【テンプレ】AIテンプレ複製→デモ氏名に置換', 'copyAiTemplateAndApplyDemoMask_')
-      .addItem('【テンプレ】このブックのみデモ氏名に置換', 'replaceDemoMaskedNamesInActiveSpreadsheet_')
-    )
-
-    // ── トリガー登録 ──────────────────────────────────────
-    .addSeparator()
-    .addSubMenu(ui.createMenu('⏰ トリガー登録')
-      .addItem('自動化トリガーを登録（推奨・一式）', 'installScheduledAutomationTriggers_')
-    )
-
+    .addSubMenu(ui.createMenu('管理者向け')
+      .addItem('自動化トリガーを再登録', 'registerAutomationFromMenu_'))
     .addToUi();
+}
+
+/** Manual sync must use the same validated pipeline as scheduled sync.
+ * Production-only sibling allocation and pending-form recovery must be
+ * integrated into that pipeline before the migration safety gate is passed.
+ */
+function syncFromMenu_() {
+  scheduleAttendanceSyncAfterMemberEdit_();
+  runPendingMemberSync_();
+  showSyncStatusFromMenu_();
+}
+
+function openEnrollmentFromMenu_() {
+  openAttendanceSheetFromMenu_(NEW_ENROLLMENT_SHEET_NAME);
+}
+
+function openMemberChangesFromMenu_() {
+  openAttendanceSheetFromMenu_(CHANGES_SHEET_NAME);
+}
+
+function openAttendanceSheetFromMenu_(name) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    SpreadsheetApp.getUi().alert('対象シートが見つかりません。管理者に確認してください。');
+    return;
+  }
+  ss.setActiveSheet(sh);
+}
+
+function showSyncStatusFromMenu_() {
+  var props = PropertiesService.getScriptProperties();
+  var stamp = props.getProperty('MEMBER_SYNC_LAST_SUCCESS');
+  var error = props.getProperty('MEMBER_SYNC_LAST_ERROR');
+  var success = stamp ? Utilities.formatDate(new Date(stamp), CONFIG.TIMEZONE, 'yyyy/MM/dd HH:mm:ss') : '未記録';
+  var status = error ? 'エラーあり（Apps Scriptの実行履歴を確認）' :
+    props.getProperty(MEMBER_SYNC_DIGEST_KEY) ? '前回のメンバー同期は成功' : '同期待ち・実行中・未確認';
+  SpreadsheetApp.getUi().alert('メンバー同期状況\n\n最終成功日時: ' + success + '\n状態: ' + status);
+}
+
+function registerAutomationFromMenu_() {
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('確認', '自動化トリガーを再登録します。通常運用では不要です。実行しますか？', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  installScheduledAutomationTriggers_();
 }
 
 /**
@@ -184,7 +167,7 @@ function buildSettingsTemplate_() {
   return [
     ['キー', '値', '説明'],
     [k.RESERVATION_URL, 'https://reserva.be/kamakuragreen', '保護者向け「振替予約」ボタンの遷移先'],
-    [k.ALERT_EMAIL, 'vnika0305@gmail.com', '未入力アラートの送信先'],
+    [k.ALERT_EMAIL, '', '廃止済み（未入力メールは送信しない）'],
     [k.ATTENDANCE_FORM_URL, CONFIG.DEFAULT_ATTENDANCE_FORM_URL, '未入力アラート本文に載せる育成クラス出欠フォームのURL'],
     [k.TIMEZONE, CONFIG.TIMEZONE, '日付・曜日判定の基準'],
     [k.SKIP_ALERT_DATES, '', 'カンマ区切り yyyy-MM-dd。学校都合で実施なしの日はここに入れると前日アラートを抑止'],
@@ -323,6 +306,5 @@ function installDailyTrigger7am_() {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
-  ScriptApp.newTrigger('dailyAttendanceAlert_').timeBased().atHour(9).everyDays(1).inTimezone(CONFIG.TIMEZONE).create();
-  SpreadsheetApp.getUi().alert('毎朝9時の「フォーム未入力アラート」トリガーを登録しました（' + CONFIG.TIMEZONE + '）。');
+  SpreadsheetApp.getUi().alert('旧メール通知トリガーを解除しました。');
 }

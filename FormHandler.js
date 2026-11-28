@@ -115,7 +115,7 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   if (!isFormAnswersSheetName_(sheet.getName())) return;
 
   var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var rowValues = sheet.getRange(row, 1, row, sheet.getLastColumn()).getValues()[0];
+  var rowValues = sheet.getRange(row, 1, 1, sheet.getLastColumn()).getValues()[0];
 
   var headerToIndex = buildFormHeaderToIndex_(headers);
 
@@ -179,11 +179,23 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // （マスタ直読みだと入会月前・変更予定未反映のため、未入会者が空白→欠席と誤計上される）
   var lessonYear = lessonDate.getFullYear();
   var lessonMonth = lessonDate.getMonth() + 1;
-  var activeStudents = getStudentsForMonth_(lessonYear, lessonMonth);
+  // On-leave students remain visible in the roster but must not accrue credits
+  // from blank form answers, or consume makeup credits during their leave.
+  var activeStudents = getStudentsForMonth_(lessonYear, lessonMonth).filter(isAttendanceActiveMember_);
   var targets = findStudentsForClassWeekday_(activeStudents, classWeekday);
 
   var logSh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
   var newRows = [];
+  // The form row identifies retries of the same submission. Never append the same student's event twice.
+  var priorFormIds = Object.create(null);
+  if (logSh.getLastRow() > 1) {
+    var prior = logSh.getRange(2, 1, logSh.getLastRow() - 1, CONFIG.LOG_COL.SOURCE_FORM_ROW).getValues();
+    prior.forEach(function(entry) {
+      if (String(entry[CONFIG.LOG_COL.SOURCE_FORM_ROW - 1]) === String(row)) {
+        priorFormIds[String(entry[CONFIG.LOG_COL.STUDENT_ID - 1])] = true;
+      }
+    });
+  }
 
   // ステータス優先度（数値が高いほど優先）
   var STATUS_PRIORITY = { 'MAKEUP': 3, 'PRESENT': 2, 'ABSENT': 1 };
@@ -211,6 +223,7 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
     var colIdx = findStudentColumnInFormHeaders_(headerToIndex, st.name);
     if (colIdx === undefined) continue;
     processedIds[st.studentId] = true;
+    if (priorFormIds[st.studentId]) continue;
 
     var rawStatus = rowValues[colIdx];
     var internal = toInternalStatus_(rawStatus);
@@ -253,7 +266,7 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // ② 非レギュラー生徒で「出席」と入力されていた場合 → 振替出席として記録
   for (var j = 0; j < activeStudents.length; j++) {
     var mst = activeStudents[j];
-    if (processedIds[mst.studentId]) continue;
+    if (processedIds[mst.studentId] || priorFormIds[mst.studentId]) continue;
 
     var mColIdx = findStudentColumnInFormHeaders_(headerToIndex, mst.name);
     if (mColIdx === undefined) continue;
@@ -283,6 +296,15 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
     }
   }
 
+  if (newRows.length === 0 && Object.keys(priorFormIds).length) {
+    if (!skipRecompute) {
+      recomputeSummaryCore_();
+      updateFromLog(lessonYear, lessonMonth);
+      SpreadsheetApp.flush();
+      updateSummary();
+    }
+    return;
+  }
   if (newRows.length === 0) {
     throw new Error(
       '出欠ログに書き込める生徒がありません。該当曜日の生徒について、列見出しがマスタの「氏名」と一致するか確認してください（「生徒名 [氏名]」形式は可）。行: ' +
@@ -294,8 +316,10 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   logSh.getRange(startRow, 1, newRows.length, newRows[0].length).setValues(newRows);
 
   if (!skipRecompute) {
-    recomputeSummary_();
-    updateFromLog();
+    // onFormSubmit and reprocessLastFormRow_ already hold the script lock.
+    recomputeSummaryCore_();
+    updateFromLog(lessonYear, lessonMonth);
+    SpreadsheetApp.flush();
     updateSummary();
   }
 }

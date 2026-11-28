@@ -8,6 +8,7 @@
  *   - 翌月からコース変更（週1→週2、曜日変更など）
  *   - 月途中での新規入会（次月分から名簿に反映）
  *   - 休会（名簿に残るが全セルグレー・人数には含む）
+ *   - 復会（既存IDのまま在籍に戻す。曜日・コースは変更がなければ引き継ぐ）
  *   - 退会（名簿から完全に非表示）
  */
 
@@ -20,7 +21,7 @@ var CHANGES_COL = {
   APPLY_MONTH:  4, // 適用年月（YYYY/M 例: 2026/5）
   REGULAR_DAYS: 5, // レギュラー曜日（新）カンマ区切り。空欄=変更なし
   COURSE:       6, // コース（新）空欄=変更なし
-  STATUS:       7, // 在籍状況: 在籍 / 休会 / 退会
+  STATUS:       7, // 在籍状況: 在籍 / 休会 / 復会 / 退会
   NOTE:         8  // メモ
 };
 
@@ -39,11 +40,17 @@ function loadScheduledChanges_() {
 
   var values = sh.getDataRange().getValues();
   var changes = [];
+  var nameIndex = memberNameIndex_(loadMasterRecords_());
 
-  for (var i = 1; i < values.length; i++) {
+  for (var i = CHANGES_DATA_START_ROW - 1; i < values.length; i++) {
     var row = values[i];
     var studentId   = String(row[CHANGES_COL.STUDENT_ID - 1] || '').trim();
     var applyRawVal = row[CHANGES_COL.APPLY_MONTH - 1];
+    // A missing calculated ID must not silently discard a uniquely identifiable member.
+    if (!studentId) {
+      var found = nameIndex[memberNameKey_(row[CHANGES_COL.NAME - 1])];
+      if (found) studentId = found.studentId;
+    }
     if (!studentId || applyRawVal === '' || applyRawVal === null || applyRawVal === undefined) continue;
 
     // 適用年月を解析
@@ -62,7 +69,7 @@ function loadScheduledChanges_() {
         applyMonth = Number(parts[1]);
       }
     }
-    if (!applyYear || !applyMonth) continue;
+    if (!applyYear || applyMonth < 1 || applyMonth > 12) continue;
 
     var daysRaw = String(row[CHANGES_COL.REGULAR_DAYS - 1] || '').trim();
     var regularDays = daysRaw ? parseRegularWeekdays_(daysRaw) : null; // null = 変更なし
@@ -125,24 +132,59 @@ function isWithdrawnEnrollmentStatus_(status) {
  * @param {number} month
  * @returns {Array<Object>} 有効な生徒オブジェクト（enrollmentStatus フィールド付き）
  */
+/** Normalize whitespace only; ambiguous names are never guessed. */
+function memberNameKey_(name) {
+  return String(name || '').replace(/[\s\u3000]/g, '');
+}
+function memberNameIndex_(master) {
+  var index = Object.create(null);
+  master.forEach(function(st) {
+    var key = memberNameKey_(st.name);
+    if (!key) return;
+    index[key] = Object.prototype.hasOwnProperty.call(index, key) ? null : st;
+  });
+  return index;
+}
+/** Apply changes in chronological order, with later rows winning in the same month.
+ * Blank fields retain the last effective value, not the original master value.
+ */
+function effectiveEnrollmentStatus_(status) {
+  var s = String(status || '').replace(/[\s\u3000]/g, '');
+  if (s === '復会' || s === '在籍') return '在籍';
+  if (s === '休会') return '休会';
+  if (isWithdrawnEnrollmentStatus_(s)) return '退会';
+  return null;
+}
+
+function isAttendanceActiveMember_(student) {
+  return student.enrollmentStatus === '在籍';
+}
+
+function mergedChangesThroughMonth_(changes, year, month) {
+  var cutoff = year * 12 + month;
+  var ordered = changes.map(function(ch, i) { return { ch: ch, i: i }; })
+    .filter(function(x) { return x.ch.applyYear * 12 + x.ch.applyMonth <= cutoff; })
+    .sort(function(a, b) {
+      return a.ch.applyYear * 12 + a.ch.applyMonth - b.ch.applyYear * 12 - b.ch.applyMonth || a.i - b.i;
+    });
+  var result = Object.create(null);
+  ordered.forEach(function(x) {
+    var ch = x.ch;
+    var state = result[ch.studentId] || { regularDays: null, course: null, status: null };
+    if (ch.regularDays !== null) state.regularDays = ch.regularDays;
+    if (ch.course) state.course = ch.course;
+    var nextStatus = effectiveEnrollmentStatus_(ch.status);
+    if (nextStatus) state.status = nextStatus;
+    result[ch.studentId] = state;
+  });
+  return result;
+}
+
 function getStudentsForMonth_(year, month) {
   var base    = loadMasterRecords_();
   var changes = loadScheduledChanges_();
 
-  // 生徒IDごとに「指定月以前で最新」の変更を抽出
-  var latestMap = {};
-  for (var i = 0; i < changes.length; i++) {
-    var ch = changes[i];
-    var isApplicable = ch.applyYear < year ||
-                       (ch.applyYear === year && ch.applyMonth <= month);
-    if (!isApplicable) continue;
-
-    var prev = latestMap[ch.studentId];
-    var isNewer = !prev ||
-                  ch.applyYear > prev.applyYear ||
-                  (ch.applyYear === prev.applyYear && ch.applyMonth > prev.applyMonth);
-    if (isNewer) latestMap[ch.studentId] = ch;
-  }
+  var latestMap = mergedChangesThroughMonth_(changes, year, month);
 
   // マスタ生徒に変更を適用
   var existingIds = {};
@@ -227,20 +269,7 @@ function getEffectiveMemberStateForMonth_(studentId, year, month) {
     }
   }
 
-  var changes = loadScheduledChanges_();
-  var latestMap = {};
-  for (var j = 0; j < changes.length; j++) {
-    var ch = changes[j];
-    var isApplicable =
-      ch.applyYear < year || (ch.applyYear === year && ch.applyMonth <= month);
-    if (!isApplicable) continue;
-    var prev = latestMap[ch.studentId];
-    var isNewer =
-      !prev ||
-      ch.applyYear > prev.applyYear ||
-      (ch.applyYear === prev.applyYear && ch.applyMonth > prev.applyMonth);
-    if (isNewer) latestMap[ch.studentId] = ch;
-  }
+  var latestMap = mergedChangesThroughMonth_(loadScheduledChanges_(), year, month);
 
   var ch = latestMap[studentId];
   var course = st.course;
@@ -396,10 +425,10 @@ function initChangesSheet_() {
   // ※ 生徒IDは空欄にすることでシステム処理から除外される
   var exampleRows = [
     ['', '', '← 名前をプルダウンで選ぶと生徒IDが自動入力されます', '例: 2026/6',
-     '例: 月,木', '例: 週2', '在籍/休会/退会', '★ 2〜6行目は入力例です（処理されません）'],
+     '例: 月,木', '例: 週2', '在籍/休会/復会/退会', '★ 2〜6行目は入力例です（処理されません）'],
     ['', '', '山田太郎', '2026/6', '月,木', '週2', '在籍', 'コース変更（週1→週2）'],
-    ['', '', '新入生 花子', '2026/6', '火', '週1', '在籍', '新規入会（マスタ未登録でもOK）'],
-    ['', '', '鈴木次郎', '2026/6', '', '', '休会', '6月のみ休会。曜日は変更なし'],
+    ['', '', '鈴木次郎', '2026/7', '', '', '復会', '復会。休会前の曜日・コースを引き継ぐ'],
+    ['', '', '鈴木次郎', '2026/6', '', '', '休会', '6月から休会。復会時は別の行で復会を登録'],
     ['', '', '佐藤三郎', '2026/7', '', '', '退会', '7月から退会・名簿に表示されなくなる']
   ];
   sh.getRange(2, 1, exampleRows.length, headers.length).setValues(exampleRows);
@@ -426,14 +455,7 @@ function initChangesSheet_() {
   // ── 氏名列（C列）にプルダウンを設定 ───────────────────
   setNameDropdown_(sh);
 
-  // ── 在籍状況列（G列）にプルダウンを設定 ───────────────
-  var statusRule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['在籍', '休会', '退会'], true)
-    .setAllowInvalid(false)
-    .setHelpText('在籍 / 休会 / 退会 から選択してください')
-    .build();
-  sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STATUS, maxRows, 1)
-    .setDataValidation(statusRule);
+  // 在籍状況のプルダウンも setNameDropdown_ で更新済み。
 
   // ── 列幅 ──────────────────────────────────────────────
   sh.setColumnWidth(1, 75);   // 変更ID
@@ -454,7 +476,7 @@ function initChangesSheet_() {
     '【使い方】\n' +
     '① C列（氏名）のプルダウンで生徒を選ぶ\n' +
     '  → B列（生徒ID）が自動で入力されます\n' +
-    '② 在籍状況が「新規入会」の場合は C列に直接名前を入力（プルダウン外もOK）\n' +
+    '② 休会・復会は別々の行に登録。新規入会は新規入会受付から登録\n' +
     '③ D列に適用年月を入力（例: 2026/6）\n' +
     '④ 空欄の列は変更なし\n\n' +
     '2〜6行目は入力例です。削除しても構いません。\n\n' +
@@ -475,8 +497,7 @@ function setNameDropdown_(sh) {
   if (!masterSh) return;
 
   // マスタの氏名列（B列）のデータ行範囲
-  var lastMasterRow = Math.max(masterSh.getLastRow(), 2);
-  var nameRange = masterSh.getRange(2, CONFIG.MASTER_COL.NAME, lastMasterRow - 1, 1);
+  var nameRange = masterSh.getRange('B2:B');
 
   var rule = SpreadsheetApp.newDataValidation()
     .requireValueInRange(nameRange, true) // プルダウン表示あり
@@ -484,9 +505,15 @@ function setNameDropdown_(sh) {
     .setHelpText('生徒マスタの名前一覧。新規入会は直接入力も可能です。')
     .build();
 
-  var maxRows = 200;
+  var maxRows = sh.getMaxRows() - CHANGES_DATA_START_ROW + 1;
   sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.NAME, maxRows, 1)
     .setDataValidation(rule);
+  var statusRule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['在籍', '休会', '復会', '退会'], true)
+    .setAllowInvalid(false)
+    .setHelpText('復会は休会前の曜日・コースを引き継ぎます。変更があれば別途入力してください。')
+    .build();
+  sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STATUS, maxRows, 1).setDataValidation(statusRule);
 }
 
 // =============================================
@@ -661,7 +688,12 @@ function dispatchPanelFunc_(funcName) {
   }
 }
 
-function onEdit(e) {
+function onEditInstalled_(e) {
+  if (!e || !e.range) return;
+  // Installed trigger has authorization; never operate on a different workbook.
+  if (e.source && getSpreadsheet_().getId() !== e.source.getId()) {
+    throw new Error('メンバー同期: データ参照先と編集対象のブックが一致しません');
+  }
   var range     = e.range;
   var sheet     = range.getSheet();
   var sheetName = sheet.getName();
@@ -715,6 +747,7 @@ function onEdit(e) {
 
       idCell.setValue(generateNextStudentId_());
     }
+    scheduleAttendanceSyncAfterMemberEdit_();
     return;
   }
 
@@ -724,7 +757,7 @@ function onEdit(e) {
 
     // 処理済みチェック
     var neStatus = String(sheet.getRange(row, NE_COL.STATUS).getValue() || '').trim();
-    if (neStatus === NE_STATUS_DONE) return;
+    if (neStatus.indexOf(NE_STATUS_DONE) === 0) return;
 
     // 必須3項目がすべて入力されたら自動処理
     var neName = String(sheet.getRange(row, NE_COL.NAME).getValue()         || '').trim();
@@ -733,34 +766,22 @@ function onEdit(e) {
 
     if (neName && neDays && neDate) {
       if (processEnrollmentRow_(sheet, row)) {
-        syncAttendanceBooksAfterMemberChange_();
+        scheduleAttendanceSyncAfterMemberEdit_();
       }
     }
     return;
   }
 
-  // ── 変更予定シート: 氏名・適用内容の変更 → 生徒ID補完 + 名簿同期 ──
-  if (sheetName === CHANGES_SHEET_NAME && row >= CHANGES_DATA_START_ROW) {
-    if (col === CHANGES_COL.NAME) {
-      var inputName = String(e.value || '').trim();
-      if (!inputName) {
-        sheet.getRange(row, CHANGES_COL.STUDENT_ID).clearContent();
-      } else {
-        var master = loadMasterRecords_();
-        for (var i = 0; i < master.length; i++) {
-          if (master[i].name === inputName) {
-            sheet.getRange(row, CHANGES_COL.STUDENT_ID).setValue(master[i].studentId);
-            break;
-          }
-        }
+  // A multi-cell paste may include the name, month and status in one edit.
+  if (sheetName === CHANGES_SHEET_NAME && range.getLastRow() >= CHANGES_DATA_START_ROW &&
+      col <= CHANGES_COL.NOTE && range.getLastColumn() >= CHANGES_COL.STUDENT_ID) {
+    if (col <= CHANGES_COL.NAME && range.getLastColumn() >= CHANGES_COL.NAME) {
+      var nameIndex = memberNameIndex_(loadMasterRecords_());
+      for (var r = Math.max(row, CHANGES_DATA_START_ROW); r <= range.getLastRow(); r++) {
+        setChangeIdFormula_(sheet, r, nameIndex);
       }
-      scheduleAttendanceSyncAfterMemberEdit_();
-      return;
     }
-    if (col >= CHANGES_COL.STUDENT_ID && col <= CHANGES_COL.NOTE) {
-      scheduleAttendanceSyncAfterMemberEdit_();
-    }
-    return;
+    scheduleAttendanceSyncAfterMemberEdit_();
   }
 }
 
@@ -783,6 +804,19 @@ function refreshNameDropdown_() {
  * 変更予定シートの生徒IDをマスタの氏名から一括補完する
  * （氏名はあるが生徒IDが空の行を補完したいときに手動実行）
  */
+/** Per-row formula is compatible with existing manually entered historical IDs. */
+function setChangeIdFormula_(sheet, row, nameIndex) {
+  var nameCell = sheet.getRange(row, CHANGES_COL.NAME);
+  var idCell = sheet.getRange(row, CHANGES_COL.STUDENT_ID);
+  var name = String(nameCell.getValue() || '').trim();
+  var st = nameIndex[memberNameKey_(name)];
+  if (st && name !== st.name) nameCell.setValue(st.name);
+  var c = 'C' + row;
+  var formula = '=IF(' + c + '="","",IF(COUNTIF(\'生徒マスタ\'!$B$2:$B,' + c +
+    ')=1,XLOOKUP(' + c + ',\'生徒マスタ\'!$B$2:$B,\'生徒マスタ\'!$A$2:$A,""),""))';
+  if (idCell.getFormula() !== formula) idCell.setFormula(formula);
+}
+
 function fillChangeSheetNames_() {
   var ss = getSpreadsheet_();
   var sh = ss.getSheetByName(CHANGES_SHEET_NAME);
@@ -791,27 +825,16 @@ function fillChangeSheetNames_() {
     return;
   }
 
-  var master = loadMasterRecords_();
-  var idByName = {};
-  master.forEach(function(st) { idByName[st.name] = st.studentId; });
-
-  var lastRow = sh.getLastRow();
-  if (lastRow < CHANGES_DATA_START_ROW) return;
-
-  var dataRows = lastRow - CHANGES_DATA_START_ROW + 1;
-  var ids   = sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STUDENT_ID, dataRows, 1).getValues();
-  var names = sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.NAME,       dataRows, 1).getValues();
+  var nameIndex = memberNameIndex_(loadMasterRecords_());
   var filled = 0;
-
-  for (var i = 0; i < names.length; i++) {
-    var name = String(names[i][0] || '').trim();
-    var id   = String(ids[i][0]   || '').trim();
-    if (name && !id && idByName[name]) {
-      ids[i][0] = idByName[name];
+  for (var row = CHANGES_DATA_START_ROW; row <= sh.getLastRow(); row++) {
+    var name = String(sh.getRange(row, CHANGES_COL.NAME).getValue() || '').trim();
+    var id = String(sh.getRange(row, CHANGES_COL.STUDENT_ID).getValue() || '').trim();
+    if (name && !id && nameIndex[memberNameKey_(name)]) {
+      setChangeIdFormula_(sh, row, nameIndex);
       filled++;
     }
   }
-
-  sh.getRange(CHANGES_DATA_START_ROW, CHANGES_COL.STUDENT_ID, dataRows, 1).setValues(ids);
+  scheduleAttendanceSyncAfterMemberEdit_();
   SpreadsheetApp.getUi().alert('生徒IDを補完しました（' + filled + '件）。');
 }

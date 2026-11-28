@@ -23,7 +23,8 @@ var ROSTER = {
 
   /** 背景色 */
   COLOR: {
-    GRAY:         '#b7b7b7', // レギュラー外（入力不可）濃いグレー
+    GRAY:         '#b7b7b7', // レギュラー外（入力不可）
+    LEAVE_GRAY:   '#737373', // 休会中（曜日外より濃いグレー）
     WHITE:        '#ffffff', // レギュラー日（入力対象）
     LIGHT_YELLOW: '#fff2cc', // 振替出席
     LIGHT_RED:    '#ffd6d6', // 未入力アラート
@@ -197,7 +198,7 @@ function createSheetForMonth(year, month, opt) {
 
   var existing = ss.getSheetByName(name);
   if (existing) {
-    if (rebuildLayout) {
+    if (rebuildLayout || !memberRosterLayoutMatches_(existing, year, month)) {
       Logger.log('シート「' + name + '」既存: レイアウト＋背景を更新します。');
       applyLayout(existing, year, month);
     } else {
@@ -225,6 +226,77 @@ function createSheetForMonth(year, month, opt) {
  * @param {number} year
  * @param {number} month
  */
+/** Compare the live row ordering before writing by position. */
+function memberRosterLayoutMatches_(sheet, year, month) {
+  var students = sortStudents_(getStudentsForMonth_(year, month));
+  var actual = sheet.getRange(4, 1, students.length + 1, 3).getDisplayValues();
+  for (var i = 0; i < students.length; i++) {
+    var st = students[i];
+    var name = st.name + (st.enrollmentStatus === '休会' ? ' (休会)' : '');
+    if (actual[i][0] !== name || actual[i][1] !== String(st.grade || '') ||
+        actual[i][2] !== st.regularWeekdays.join(',')) return false;
+  }
+  return actual[students.length][0] === '';
+}
+
+/** Capture existing day marks by name and calendar date, not by row index. */
+function snapshotRosterMarks_(sheet) {
+  var values = sheet.getDataRange().getDisplayValues();
+  var marks = [];
+  if (values.length < 4) return marks;
+  for (var r = 3; r < values.length && values[r][0]; r++) {
+    var name = values[r][0].replace(/\s*\(休会\)$/, '');
+    for (var c = ROSTER.FIXED_COLS; c < values[2].length; c++) {
+      var m = String(values[2][c]).match(/^(\d{1,2})\/(\d{1,2})$/);
+      if (m && values[r][c] !== '') marks.push({ name: name,
+        date: Number(m[1]) + '/' + Number(m[2]), value: values[r][c] });
+    }
+  }
+  return marks;
+}
+
+function restoreRosterMarks_(sheet, students, dates, marks) {
+  var names = Object.create(null);
+  students.forEach(function(st, i) {
+    var key = memberNameKey_(st.name);
+    names[key] = Object.prototype.hasOwnProperty.call(names, key) ? null : i;
+  });
+  var dateCols = Object.create(null);
+  dates.forEach(function(d, i) { dateCols[(d.getMonth() + 1) + '/' + d.getDate()] = i; });
+  marks.forEach(function(mark) {
+    var r = names[memberNameKey_(mark.name)];
+    var c = dateCols[mark.date];
+    if (r == null || c == null) return;
+    sheet.getRange(4 + r, ROSTER.FIXED_COLS + 1 + c).setValue(mark.value);
+  });
+}
+
+/** Backup any marked roster before rebuilding so even removed students' historical
+ * manual entries can be recovered. Archive tabs do not match the roster suffix.
+ */
+function backupMarkedRoster_(sheet, year, month, marks) {
+  if (!marks.length) return;
+  var ss = sheet.getParent();
+  var stamp = Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'yyyyMMdd_HHmmss_SSS');
+  var name = '名簿退避_' + year + '_' + month + '_' + stamp;
+  sheet.copyTo(ss).setName(name).hideSheet();
+}
+
+/** Historical layouts are not rewritten implicitly. For current/future months,
+ * reconcile before positional log/summary writes.
+ */
+function prepareRosterForPositionalWrite_(sheet, year, month) {
+  if (memberRosterLayoutMatches_(sheet, year, month)) return true;
+  var now = getNowJST_();
+  if (year * 12 + month < now.year * 12 + now.month) {
+    Logger.log('旧月名簿の行不一致のため同期保留: ' + sheet.getName());
+    return false;
+  }
+  applyLayout(sheet, year, month);
+  applyBackground(sheet, year, month);
+  return true;
+}
+
 function applyLayout(sheet, year, month) {
   var students = sortStudents_(getStudentsForMonth_(year, month));
   var dates = getLessonDates(year, month);
@@ -233,6 +305,10 @@ function applyLayout(sheet, year, month) {
   var totalCols = fc + dates.length + sc;
   var dataRows = students.length;
 
+  var oldMarks = snapshotRosterMarks_(sheet);
+  backupMarkedRoster_(sheet, year, month, oldMarks);
+  // Old merged memo cells may overlap the new student rows.
+  sheet.getDataRange().breakApart();
   // ── クリア ──────────────────────────────────────────────
   sheet.clearContents();
   sheet.clearFormats();
@@ -358,6 +434,7 @@ function applyLayout(sheet, year, month) {
   sheet.setFrozenRows(3);
   sheet.setFrozenColumns(ROSTER.FIXED_COLS);
 
+  restoreRosterMarks_(sheet, students, dates, oldMarks);
   // ── 曜日別人数サマリー ──────────────────────────────────
   buildDaySummary_(sheet, year, month, students);
 
@@ -423,6 +500,17 @@ function isRosterMakeupYellowCfRule_(rule, fc, lastDateCol) {
  * @param {number} year
  * @param {number} month
  */
+/** Single display rule used by form sync and daily missing-attendance checks.
+ * No email side effects. Keep the existing JST today-inclusive cutoff.
+ */
+function rosterAttendanceBackground_(value, isRegular, isDue, isOnLeave) {
+  if (value === '振') return ROSTER.COLOR.LIGHT_YELLOW;
+  if (isOnLeave || value === '休') return ROSTER.COLOR.LEAVE_GRAY;
+  if (!isRegular) return ROSTER.COLOR.GRAY;
+  if (value === '' && isDue) return ROSTER.COLOR.LIGHT_RED;
+  return ROSTER.COLOR.WHITE;
+}
+
 function applyBackground(sheet, year, month) {
   var students = sortStudents_(getStudentsForMonth_(year, month));
   var dates = getLessonDates(year, month);
@@ -431,6 +519,8 @@ function applyBackground(sheet, year, month) {
   if (students.length === 0 || dates.length === 0) return;
 
   var valueMatrix = sheet.getRange(4, fc + 1, students.length, dates.length).getValues();
+  var jst = getNowJST_();
+  var today = new Date(jst.year, jst.month - 1, jst.day);
 
   // 全学生 × 全日付 の背景色を配列で一括構築し、1回のAPI呼び出しで設定
   // 休会中の生徒は全セルをグレー（在籍はしているが出席不可）
@@ -439,12 +529,9 @@ function applyBackground(sheet, year, month) {
     var isOnLeave = st.enrollmentStatus === '休会';
     return dates.map(function(date, di) {
       var cellVal = String(valueMatrix[si][di] || '').trim();
-      if (cellVal === '振') return ROSTER.COLOR.LIGHT_YELLOW;
-      if (isOnLeave) return ROSTER.COLOR.GRAY;
-      var wd = weekdayOfDate_(date);
-      return arrayContainsWeekday_(st.regularWeekdays, wd)
-        ? ROSTER.COLOR.WHITE
-        : ROSTER.COLOR.GRAY;
+      var isRegular = !isOnLeave && arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(date));
+      var dateOnly = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+      return rosterAttendanceBackground_(cellVal, isRegular, dateOnly <= today, isOnLeave);
     });
   });
 
@@ -460,7 +547,7 @@ function applyBackground(sheet, year, month) {
  * 出欠ログ全体を読み込み、各月の名簿シートを最新状態に更新する
  * 同一生徒×同一日付に複数エントリがある場合は最新タイムスタンプを優先する
  */
-function updateFromLog() {
+function updateFromLog(targetYear, targetMonth) {
   var ss = getSpreadsheet_();
   var logSh = ss.getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
   if (!logSh || logSh.getLastRow() < 2) return;
@@ -505,18 +592,21 @@ function updateFromLog() {
     monthSet[mKey] = true;
   });
 
-  // 各月の名簿シートを更新
-  Object.keys(monthSet).forEach(function(mKey) {
+  // A form submission only needs to repaint the month of its lesson date.
+  // With no arguments, keep the full reconciliation path for daily/manual jobs.
+  var monthKeys = targetYear && targetMonth ? [targetYear + '_' + targetMonth] : Object.keys(monthSet);
+  monthKeys.forEach(function(mKey) {
     var parts = mKey.split('_');
     var year  = Number(parts[0]);
     var month = Number(parts[1]);
     var sheetName = getRosterSheetName_(year, month);
     var sheet = ss.getSheetByName(sheetName);
-    if (!sheet) return;
+    if (!sheet || !prepareRosterForPositionalWrite_(sheet, year, month)) return;
 
-    // ログ反映前に必ずレギュラー枠の背景を確定（振セルは applyBackground 内で黄を維持）
-    applyBackground(sheet, year, month);
     updateSheetFromLogMap_(sheet, year, month, latestMap);
+    // Re-evaluate all colors after the latest cell values are written.
+    // Remaining missing cells stay pink; resolved cells are cleared immediately.
+    applyBackground(sheet, year, month);
     ensureRosterMakeupConditionalFormat_(sheet, year, month);
   });
 }
@@ -578,8 +668,8 @@ function updateSheetFromLogMap_(sheet, year, month, latestMap) {
         fontColor = '#000000';
         fontSize  = 10;
       } else if (displayVal === ROSTER.STATUS_DISPLAY['休会']) { // '休'
-        bg        = ROSTER.COLOR.GRAY;
-        fontColor = '#666666';
+        bg        = ROSTER.COLOR.LEAVE_GRAY;
+        fontColor = '#ffffff';
         fontSize  = 10;
       } else if (displayVal === ROSTER.STATUS_DISPLAY['欠席']) { // '欠'
         bg        = ROSTER.COLOR.WHITE;
@@ -617,7 +707,8 @@ function updateSummary() {
     if (name.indexOf(ROSTER.SHEET_SUFFIX) < 0) return;
     var m = name.match(/^(\d{4})年(\d{1,2})月/);
     if (!m) return;
-    updateSummaryForSheet_(sheet, Number(m[1]), Number(m[2]));
+    var y = Number(m[1]), mo = Number(m[2]);
+    if (prepareRosterForPositionalWrite_(sheet, y, mo)) updateSummaryForSheet_(sheet, y, mo);
   });
 }
 
@@ -754,6 +845,12 @@ function buildMemo_(sheet, year, month, numStudents) {
             (beforeTxt ? ' ' + beforeTxt + ' → 退会' : '') +
             suffix
         );
+      } else if (String(ch.status || '').trim() === '復会' ||
+          (effectiveEnrollmentStatus_(ch.status) === '在籍' && beforeState && beforeState.enrollmentStatus === '休会')) {
+        var resumedCourse = ch.course || (beforeState && beforeState.course) || '';
+        var resumedDays = ch.regularDays !== null ? ch.regularDays : (beforeState && beforeState.regularWeekdays) || [];
+        var resumedTxt = formatMemoCourseDaysLine_(resumedCourse, resumedDays);
+        memoLines.push('● 復会: ' + ch.name + (resumedTxt ? ' ' + resumedTxt : '') + suffix);
       } else if (String(ch.status || '').trim() === '休会') {
         memoLines.push(
           '▲ 休会: ' +
@@ -790,6 +887,7 @@ function buildMemo_(sheet, year, month, numStudents) {
   var totalRows   = 1 + contentRows; // ヘッダー + 内容行
 
   // 既存内容を広めにクリア
+  sheet.getRange(startRow, startCol, totalRows + 4, colSpan).breakApart();
   sheet.getRange(startRow, startCol, totalRows + 4, colSpan)
     .clearContent()
     .clearFormat()
@@ -842,117 +940,15 @@ function buildMemo_(sheet, year, month, numStudents) {
 
 /**
  * 当月の名簿を走査し、今日以前の未入力セルに薄赤を設定する。
- * メールは「前日（日本時間のカレンダー）のレギュラー枠で未入力の行」があるときのみ送る。
- * @returns {boolean} 名簿ベースの未入力メールを送ったら true
+ * 表示のみ更新する。メールは送信しない。
  */
 function checkMissing() {
   var jst = getNowJST_();
-  var ss  = getSpreadsheet_();
-  var sheetName = getRosterSheetName_(jst.year, jst.month);
-  var sheet = ss.getSheetByName(sheetName);
-  if (!sheet) return false;
-
-  var students = sortStudents_(getStudentsForMonth_(jst.year, jst.month));
-  var dates    = getLessonDates(jst.year, jst.month);
-  var fc       = ROSTER.FIXED_COLS;
-
-  if (students.length === 0 || dates.length === 0) return false;
-
-  var today = new Date(jst.year, jst.month - 1, jst.day);
-  today.setHours(0, 0, 0, 0);
-  var yesterday = new Date(today.getTime());
-  yesterday.setDate(yesterday.getDate() - 1);
-  var yesterdayIso = formatDateIso_(yesterday);
-
-  var numRows = students.length;
-  var numCols = dates.length;
-
-  var values  = sheet.getRange(4, fc + 1, numRows, numCols).getValues();
-  var newBGs  = [];
-  var missingList = [];
-
-  for (var s = 0; s < numRows; s++) {
-    var st     = students[s];
-    var isLeave = (st.enrollmentStatus === '休会');
-    var rowBGs  = [];
-
-    for (var d = 0; d < numCols; d++) {
-      var val      = String(values[s][d] || '').trim();
-      var dateOnly = new Date(dates[d].getFullYear(), dates[d].getMonth(), dates[d].getDate());
-      // 背景色ではなくレギュラー曜日で判定（過去の色設定に依存しない）
-      var isRegular = !isLeave &&
-                      arrayContainsWeekday_(st.regularWeekdays, weekdayOfDate_(dates[d]));
-
-      if (val === '振') {
-        // 振替出席（非レギュラー日含む）→ 薄黄を最優先（レギュラー外グレーに上書きしない）
-        rowBGs.push(ROSTER.COLOR.LIGHT_YELLOW);
-      } else if (!isRegular) {
-        rowBGs.push(ROSTER.COLOR.GRAY);
-      } else if (val === '' && dateOnly <= today) {
-        // 過去の未入力 → ピンクでアラート
-        rowBGs.push(ROSTER.COLOR.LIGHT_RED);
-        missingList.push({
-          name: st.name,
-          date: (dates[d].getMonth() + 1) + '/' + dates[d].getDate(),
-          day:  weekdayOfDate_(dates[d]),
-          iso: formatDateIso_(dateOnly)
-        });
-      } else {
-        // 出席・欠席・未来の空白 → 白
-        rowBGs.push(ROSTER.COLOR.WHITE);
-      }
-    }
-    newBGs.push(rowBGs);
-  }
-
-  sheet.getRange(4, fc + 1, numRows, numCols).setBackgrounds(newBGs);
-
-  // メールは「前日」の未入力のみ（当日以前の色付けは上で維持）
-  var mailTargets = missingList.filter(function(m) {
-    return m.iso === yesterdayIso;
-  });
-
-  var mailSent = false;
-  if (mailTargets.length > 0) {
-    var email = String(getSetting_(CONFIG.SETTINGS_KEYS.ALERT_EMAIL, '') || '').trim();
-    if (email) {
-      var lines = mailTargets.map(function(m) {
-        return '  ・' + m.name + '  ' + m.date + '(' + m.day + '曜)';
-      }).join('\n');
-      var formUrl = getAttendanceFormUrl_();
-      try {
-        MailApp.sendEmail({
-          to: email,
-          subject:
-            '【育成クラス出欠名簿】前日（' +
-            yesterdayIso +
-            '）の未入力 ' +
-            mailTargets.length +
-            '件',
-          body:
-            '前日（' +
-            yesterdayIso +
-            '）のレギュラー枠で、名簿上まだ出欠が未入力の行があります。\n\n' +
-            lines +
-            '\n\nスプレッドシートを開き、出欠を入力してください。\n' +
-            '（過去日の未入力は名簿で色表示されますが、メールは前日分のみです）\n\n' +
-            '【育成クラス出欠フォーム（記入はこちら）】\n' +
-            formUrl +
-            '\n'
-        });
-        var notifSh = ss.getSheetByName(CONFIG.SHEET.NOTIFICATIONS);
-        if (notifSh) {
-          notifSh.appendRow([new Date(), '名簿_未入力アラート（前日のみ）', mailTargets.length + '件', 'SENT']);
-        }
-        mailSent = true;
-      } catch (err) {
-        Logger.log('checkMissing メール送信エラー: ' + err.message);
-      }
-    }
-  }
-
-  Logger.log('未入力チェック完了: 全未入力 ' + missingList.length + '件 / 前日メール対象 ' + mailTargets.length + '件');
-  return mailSent;
+  var sheet = getSpreadsheet_().getSheetByName(getRosterSheetName_(jst.year, jst.month));
+  if (!sheet || !prepareRosterForPositionalWrite_(sheet, jst.year, jst.month)) return;
+  applyBackground(sheet, jst.year, jst.month);
+  updateSummaryForSheet_(sheet, jst.year, jst.month);
+  Logger.log('未入力表示を更新（メール送信なし）');
 }
 
 // =============================================
