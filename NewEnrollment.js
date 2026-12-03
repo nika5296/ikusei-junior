@@ -288,7 +288,8 @@ function processEnrollmentRow_(sheet, row) {
     if (status.indexOf(NE_STATUS_PROCESSING) === 0) return false;
     var startDate = parseStartDate_(dateRaw);
     var parsedDays = parseRegularWeekdays_(days);
-    if (!name || !days || !startDate || !parsedDays.length || (course && !/^週[1-3]$/.test(course))) {
+    var validDays = parsedDays.length > 0 && parsedDays.every(function(day) { return CONFIG.TARGET_WEEKDAYS.indexOf(day) >= 0; });
+    if (!name || !days || !startDate || !validDays || (course && !/^週[1-3]$/.test(course))) {
       sheet.getRange(row, NE_COL.STATUS).setValue(NE_STATUS_ERROR + ': 氏名・曜日・入会日・コースを確認');
       sheet.getRange(row, NE_COL.CONFIRM).setValue(false);
       return false;
@@ -321,7 +322,7 @@ function processEnrollmentRow_(sheet, row) {
         var old = records[0];
         if (compactNameForMatch_(old.name) !== compactNameForMatch_(name)) throw new Error('氏名変更は生徒マスタとフォームの照合を確認して管理者が実施してください');
         var newMonth = startYear + '/' + startMonth;
-        // Moving enrollment after an actual recorded attendance requires manual review.
+        // Moving enrollment past any existing record requires manual review; never leave phantom absences in the balance.
         var logSh = ss.getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
         if (logSh && logSh.getLastRow() > 1) {
           var lc = CONFIG.LOG_COL;
@@ -330,7 +331,7 @@ function processEnrollmentRow_(sheet, row) {
             var lr = logRows[li];
             var ld = toDateOnly_(lr[lc.LESSON_DATE - 1]);
             var ls = String(lr[lc.STATUS - 1] || '').trim();
-            if (String(lr[lc.STUDENT_ID - 1]).trim() === existingId && ld && (ls === CONFIG.STATUS.PRESENT || ls === CONFIG.STATUS.MAKEUP) && (ld.getFullYear() * 12 + ld.getMonth() < startYear * 12 + startMonth - 1)) throw new Error('新しい入会月より前の出席ログがあります。管理者確認が必要です');
+            if (String(lr[lc.STUDENT_ID - 1]).trim() === existingId && ld && (ld.getFullYear() * 12 + ld.getMonth() < startYear * 12 + startMonth - 1)) throw new Error('新しい入会月より前の出欠ログがあります。管理者確認が必要です');
           }
         }
         var mc = CONFIG.MASTER_COL;
@@ -431,6 +432,19 @@ function parseStartDate_(raw) {
 /**
  * 新規入会受付シートの未処理行をすべて処理する
  */
+// Retry explicit confirmations when an edit trigger was missed or a lock was busy.
+function processConfirmedEnrollmentRows_() {
+  var sh = getSpreadsheet_().getSheetByName(NEW_ENROLLMENT_SHEET_NAME);
+  if (!sh || sh.getLastRow() < NE_DATA_START_ROW || sh.getMaxColumns() < NE_COL.CONFIRM) return 0;
+  if (String(sh.getRange(1, NE_COL.CONFIRM).getValue()) !== '登録・訂正確定') return 0;
+  var checked = sh.getRange(NE_DATA_START_ROW, NE_COL.CONFIRM, sh.getLastRow() - NE_DATA_START_ROW + 1, 1).getValues();
+  var count = 0;
+  for (var i = 0; i < checked.length; i++) {
+    if (checked[i][0] === true && processEnrollmentRow_(sh, NE_DATA_START_ROW + i)) count++;
+  }
+  return count;
+}
+
 function processAllPendingEnrollments_() {
   var ss = getSpreadsheet_();
   var sh = ss.getSheetByName(NEW_ENROLLMENT_SHEET_NAME);

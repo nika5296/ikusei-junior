@@ -636,7 +636,7 @@ function debugFormNameMatchLastRow_() {
     return;
   }
   var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-  var rowValues = sh.getRange(last, 1, last, sh.getLastColumn()).getValues()[0];
+  var rowValues = sh.getRange(last, 1, 1, sh.getLastColumn()).getValues()[0];
   var headerToIndex = buildFormHeaderToIndex_(headers);
 
   var lessonHeader = getSetting_(CONFIG.SETTINGS_KEYS.FORM_HEADER_LESSON_DATE, '実施日');

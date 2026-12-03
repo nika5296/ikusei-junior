@@ -214,6 +214,8 @@ function memberSyncDigest_() {
 
 /** メンバー変更があるときだけ、未処理フォームの取り込みと振替残・名簿の更新を行う。 */
 function runPendingMemberSync_(force) {
+  // Enrollment processing owns its own lock; run before taking the sync lock.
+  if (processConfirmedEnrollmentRows_()) scheduleAttendanceSyncAfterMemberEdit_();
   var props = PropertiesService.getScriptProperties();
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(CONFIG.LOCK_TIMEOUT_MS)) return 'locked';
