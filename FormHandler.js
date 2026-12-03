@@ -205,21 +205,41 @@ function backfillUnprocessedFormRowsCore_() {
 
   var logSh = getSpreadsheet_().getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
   var seen = {};
+  var positive = {};
   if (logSh && logSh.getLastRow() >= 2) {
-    var src = logSh.getRange(2, CONFIG.LOG_COL.SOURCE_FORM_ROW, logSh.getLastRow() - 1, 1).getValues();
+    var lc = CONFIG.LOG_COL;
+    var src = logSh.getRange(2, 1, logSh.getLastRow() - 1, lc.SOURCE_FORM_ROW).getValues();
     for (var i = 0; i < src.length; i++) {
-      var n = Number(src[i][0]);
+      var n = Number(src[i][lc.SOURCE_FORM_ROW - 1]);
       if (n) seen[n] = true;
+      var d = toDateOnly_(src[i][lc.LESSON_DATE - 1]);
+      var st = String(src[i][lc.STATUS - 1] || '').trim();
+      if (d && (st === CONFIG.STATUS.PRESENT || st === CONFIG.STATUS.MAKEUP)) {
+        positive[String(src[i][lc.STUDENT_ID - 1]).trim() + '|' + formatDateIso_(d)] = true;
+      }
     }
   }
 
   var statusCache = {};
-  for (var row = 2; row <= sh.getLastRow(); row++) {
-    if (seen[row]) continue;
-    var stamp = sh.getRange(row, 1).getValue();
-    if (stamp === '' || stamp === null) continue;
+  var form = sh.getDataRange().getValues();
+  var headerMap = buildFormHeaderToIndex_(form[0]);
+  var dateCol = findStudentColumnInFormHeaders_(headerMap, getSetting_(CONFIG.SETTINGS_KEYS.FORM_HEADER_LESSON_DATE, '実施日'));
+  var monthCache = {};
+  for (var row = 2; row <= form.length; row++) {
+    var values = form[row - 1];
+    if (values[0] === '' || values[0] === null) continue;
     try {
-      processFormRow_(sh, row, true, statusCache);
+      var only = null;
+      var d = toDateOnly_(values[dateCol]);
+      if (seen[row]) {
+        if (!d) continue;
+        var ym = d.getFullYear() + '/' + (d.getMonth() + 1);
+        if (!monthCache[ym]) monthCache[ym] = getStudentsForMonth_(d.getFullYear(), d.getMonth() + 1).concat(getWithdrawnStudentsForMonth_(d.getFullYear(), d.getMonth() + 1));
+        only = missingExplicitAttendanceIds_(values, headerMap, monthCache[ym], formatDateIso_(d), positive);
+        if (!Object.keys(only).length) continue;
+      }
+      processFormRow_(sh, row, true, statusCache, only);
+      if (only && d) Object.keys(only).forEach(function(id) { positive[id + '|' + formatDateIso_(d)] = true; });
       result.processed.push(row);
     } catch (e) {
       result.errors.push('行' + row + ': ' + e.message);
@@ -312,11 +332,24 @@ function reprocessAllFormRows_() {
  *                                 キー: "studentId|yyyy-MM-dd"  値: 'PRESENT'|'ABSENT'|'MAKEUP'
  *                                 未指定時は都度ログを参照して重複チェック
  */
-function processFormRow_(sheet, row, skipRecompute, statusCache) {
+// Reconcile explicit attendance only for partially processed historical submissions.
+// Never synthesize past absences just because a student was added later.
+function missingExplicitAttendanceIds_(values, headerMap, students, dateIso, positive) {
+  var missing = {};
+  students.forEach(function(st) {
+    var col = findStudentColumnInFormHeaders_(headerMap, st.name);
+    if (col === undefined) return;
+    var status = toInternalStatus_(values[col]);
+    if ((status === 'PRESENT' || status === 'MAKEUP') && !positive[st.studentId + '|' + dateIso]) missing[st.studentId] = true;
+  });
+  return missing;
+}
+
+function processFormRow_(sheet, row, skipRecompute, statusCache, onlyStudentIds) {
   if (!isFormAnswersSheetName_(sheet.getName())) return;
 
   var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  var rowValues = sheet.getRange(row, 1, row, sheet.getLastColumn()).getValues()[0];
+  var rowValues = sheet.getRange(row, 1, 1, sheet.getLastColumn()).getValues()[0];
 
   var headerToIndex = buildFormHeaderToIndex_(headers);
 
@@ -422,16 +455,18 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   var missingFormColumns = [];
   for (var i = 0; i < targets.length; i++) {
     var st = targets[i];
+    if (onlyStudentIds && !onlyStudentIds[st.studentId]) continue;
     var colIdx = findStudentColumnInFormHeaders_(headerToIndex, st.name);
     if (colIdx === undefined) {
       missingFormColumns.push(st.studentId + ' ' + st.name);
       continue;
     }
     processedIds[st.studentId] = true;
-    if (priorFormIds[st.studentId]) continue;
+    if (priorFormIds[st.studentId] && !onlyStudentIds) continue;
 
     var rawStatus = rowValues[colIdx];
     var internal = toInternalStatus_(rawStatus);
+    if (onlyStudentIds && internal !== 'PRESENT' && internal !== 'MAKEUP') continue;
     if (!internal) internal = 'ABSENT';
 
     // 同日に既にPRESENT/MAKEUPが記録済みなら ABSENT は書き込まない
@@ -466,7 +501,8 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // ② 非レギュラー生徒で「出席」と入力されていた場合 → 振替出席として記録
   for (var j = 0; j < activeStudents.length; j++) {
     var mst = activeStudents[j];
-    if (processedIds[mst.studentId] || priorFormIds[mst.studentId]) continue;
+    if (onlyStudentIds && !onlyStudentIds[mst.studentId]) continue;
+    if (processedIds[mst.studentId] || (priorFormIds[mst.studentId] && !onlyStudentIds)) continue;
 
     var mColIdx = findStudentColumnInFormHeaders_(headerToIndex, mst.name);
     if (mColIdx === undefined) continue;
@@ -500,7 +536,8 @@ function processFormRow_(sheet, row, skipRecompute, statusCache) {
   // ③ 退会者: 空欄・欠席は記録しない。明示の「出席／振替出席」のみ振替出席として記録（残振替消化の特例）
   for (var w = 0; w < withdrawnStudents.length; w++) {
     var wst = withdrawnStudents[w];
-    if (processedIds[wst.studentId] || priorFormIds[wst.studentId]) continue;
+    if (onlyStudentIds && !onlyStudentIds[wst.studentId]) continue;
+    if (processedIds[wst.studentId] || (priorFormIds[wst.studentId] && !onlyStudentIds)) continue;
 
     var wColIdx = findStudentColumnInFormHeaders_(headerToIndex, wst.name);
     if (wColIdx === undefined) continue;

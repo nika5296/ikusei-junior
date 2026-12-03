@@ -227,9 +227,9 @@ function createSheetForMonth(year, month, opt) {
  * @param {number} year
  * @param {number} month
  */
-function applyLayout(sheet, year, month) {
-  var students = sortStudents_(getStudentsForMonth_(year, month));
-  var dates = getLessonDates(year, month);
+function applyLayout(sheet, year, month, snapshot) {
+  var students = snapshot ? snapshot.students : sortStudents_(getStudentsForMonth_(year, month));
+  var dates = snapshot ? snapshot.dates : getLessonDates(year, month);
   var fc = ROSTER.FIXED_COLS;
   var sc = ROSTER.SUMMARY_COL_COUNT;
   var totalCols = fc + dates.length + sc;
@@ -574,10 +574,32 @@ function updateFromLog(opt) {
  * その月の日付欄をログからまとめて描き、右端の集計列も更新する。
  * ログに無いセルは空にする。振替残は集計シートの融通後残だけを書く。
  */
+// Compare the complete visible roster identity and calendar before writing by row.
+function rosterLayoutMatches_(sheet, students, dates) {
+  var totalCols = ROSTER.FIXED_COLS + dates.length + ROSTER.SUMMARY_COL_COUNT;
+  if (sheet.getMaxColumns() !== totalCols || sheet.getMaxRows() < students.length + 4) return false;
+  var actual = sheet.getRange(4, 1, students.length + 1, 3).getDisplayValues();
+  for (var i = 0; i < students.length; i++) {
+    var st = students[i];
+    var expected = [st.name + (st.enrollmentStatus === '休会' ? ' (休会)' : ''), String(st.grade || ''), st.regularWeekdays.join(',')];
+    for (var j = 0; j < 3; j++) if (String(actual[i][j]).trim() !== String(expected[j]).trim()) return false;
+  }
+  if (actual[students.length].some(function(v) { return String(v).trim() !== ''; })) return false;
+  var headers = sheet.getRange(2, 1, 2, totalCols).getDisplayValues();
+  if (headers[0].slice(0, 3).join('|') !== '名前|学年|レギュラー') return false;
+  for (var d = 0; d < dates.length; d++) {
+    if (headers[0][3 + d] !== weekdayOfDate_(dates[d]) || headers[1][3 + d] !== (dates[d].getMonth() + 1) + '/' + dates[d].getDate()) return false;
+  }
+  return headers[0].slice(3 + dates.length).join('|') === ROSTER.SUMMARY_HEADERS.join('|');
+}
+
 function updateSheetFromLogMap_(sheet, year, month, latestMap, shareById) {
   var students = sortStudents_(getStudentsForMonth_(year, month));
   var dates = getLessonDates(year, month);
   var fc = ROSTER.FIXED_COLS;
+  // Names, dates, attendance and summary use exactly the same snapshot.
+  var snapshot = {students: students, dates: dates};
+  if (!rosterLayoutMatches_(sheet, students, dates)) applyLayout(sheet, year, month, snapshot);
   if (students.length === 0 || dates.length === 0) return;
 
   var today = new Date();
@@ -642,7 +664,7 @@ function updateSheetFromLogMap_(sheet, year, month, latestMap, shareById) {
   range.setBackgrounds(bgs);
   range.setFontColors(colors);
   range.setFontSizes(sizes);
-  updateSummaryForSheet_(sheet, year, month, shareById, values);
+  updateSummaryForSheet_(sheet, year, month, shareById, values, snapshot);
 }
 
 // =============================================
@@ -667,9 +689,9 @@ function updateSummary() {
  * @param {Object=} shareById
  * @param {Array<Array<string>>=} valueMatrix
  */
-function updateSummaryForSheet_(sheet, year, month, shareById, valueMatrix) {
-  var students = sortStudents_(getStudentsForMonth_(year, month));
-  var dates    = getLessonDates(year, month);
+function updateSummaryForSheet_(sheet, year, month, shareById, valueMatrix, snapshot) {
+  var students = snapshot ? snapshot.students : sortStudents_(getStudentsForMonth_(year, month));
+  var dates    = snapshot ? snapshot.dates : getLessonDates(year, month);
   var fc       = ROSTER.FIXED_COLS;
   var sc       = ROSTER.SUMMARY_COL_COUNT;
 

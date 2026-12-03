@@ -737,6 +737,12 @@ function onEditAuthorized_(e) {
   if (!e || !e.range) return;
   var sheetName = e.range.getSheet().getName();
   if (sheetName !== CONFIG.SHEET.MASTER && sheetName !== NEW_ENROLLMENT_SHEET_NAME) return;
+  if (sheetName === NEW_ENROLLMENT_SHEET_NAME && e.range.getColumn() === NE_COL.CONFIRM && e.range.getNumColumns() === 1 && e.range.getNumRows() === 1 && e.range.getRow() >= NE_DATA_START_ROW && e.range.getValue() === true) {
+    if (processEnrollmentRow_(e.range.getSheet(), e.range.getRow())) {
+      scheduleAttendanceSyncAfterMemberEdit_();
+      syncAttendanceBooksAfterMemberChange_();
+    }
+  }
   try {
     syncMissingStudentUrls_();
   } catch (err) {
@@ -846,25 +852,15 @@ function onEdit(e) {
     return;
   }
 
-  // ── 新規入会受付シート: 必須3項目入力完了 → 自動処理 ───
+  // Enrollment input is a draft until the separate authorized checkbox action.
   if (sheetName === NEW_ENROLLMENT_SHEET_NAME) {
-    if (row < NE_DATA_START_ROW) return; // ヘッダー・説明行は無視
-    // 処理状況・生徒ID列の編集では起動しない（二重起動の温床だった）
-    if (!NE_TRIGGER_COLS[col]) return;
-
-    // 処理済み／処理中／生徒ID済みはスキップ（ID付き「処理済み」も対象）
-    var neStatus = String(sheet.getRange(row, NE_COL.STATUS).getValue() || '').trim();
-    var neExistingId = String(sheet.getRange(row, NE_COL.STUDENT_ID).getValue() || '').trim();
-    if (isEnrollmentProcessedStatus_(neStatus) || neExistingId) return;
-
-    // 必須3項目がすべて入力されたら自動処理
-    var neName = String(sheet.getRange(row, NE_COL.NAME).getValue()         || '').trim();
-    var neDays = String(sheet.getRange(row, NE_COL.REGULAR_DAYS).getValue() || '').trim();
-    var neDate = sheet.getRange(row, NE_COL.START_DATE).getValue();
-
-    if (neName && neDays && neDate) {
-      if (processEnrollmentRow_(sheet, row)) {
-        syncAttendanceBooksAfterMemberChange_();
+    var endCol = col + range.getNumColumns() - 1;
+    var changedInput = (col <= NE_COL.START_DATE && endCol >= NE_COL.NAME) || (col <= NE_COL.NOTE && endCol >= NE_COL.NOTE);
+    if (!changedInput) return;
+    for (var nr = Math.max(row, NE_DATA_START_ROW); nr < row + range.getNumRows(); nr++) {
+      sheet.getRange(nr, NE_COL.CONFIRM).setValue(false);
+      if (String(sheet.getRange(nr, NE_COL.STUDENT_ID).getValue() || '').trim()) {
+        sheet.getRange(nr, NE_COL.STATUS).setValue('要再確認（I列で確定）').setBackground('#fff2cc');
       }
     }
     return;

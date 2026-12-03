@@ -2,7 +2,7 @@
  * 新規入会受付シート
  *
  * 流れ（1行＝1人、二重登録しない）:
- *   1. 氏名・レギュラー曜日・入会日がそろったら自動処理（またはメニュー一括）
+ *   1. 必須項目を入力し、I列「登録・訂正確定」にチェックして確定（入力中は登録しない）
  *   2. 同名が生徒マスタにあればその ID を紐づけるだけ（新規行は作らない）
  *   3. いなければ生徒マスタへ1行追加し、処理状況を「✅ 処理済み (ID:…)」にする
  *   4. URLリストにその生徒がいなければ閲覧URLを追加（既存行は変更しない）
@@ -21,7 +21,8 @@ var NE_COL = {
   COURSE:       5, // コース
   START_DATE:   6, // 入会日（必須）例: 2026/5/1
   STUDENT_ID:   7, // 生徒ID（自動入力）
-  NOTE:         8  // メモ
+  NOTE:         8, // メモ
+  CONFIRM:      9  // 登録・訂正確定（チェックボックス）
 };
 
 var NE_STATUS_DONE       = '✅ 処理済み';
@@ -132,6 +133,7 @@ function markEnrollmentRowDone_(sheet, row, studentId, linkedExisting) {
     .setFontColor('#274e13')
     .setFontStyle('normal');
   sheet.getRange(row, NE_COL.STUDENT_ID).setValue(studentId);
+  sheet.getRange(row, NE_COL.CONFIRM).setValue(false);
 }
 
 // =============================================
@@ -141,6 +143,20 @@ function markEnrollmentRowDone_(sheet, row, studentId, linkedExisting) {
 /**
  * 「新規入会受付」シートを作成し、書式・プルダウンを設定する
  */
+// Non-destructive migration for existing reception sheets.
+function ensureEnrollmentConfirmationColumn_(sh) {
+  if (!sh) return;
+  if (sh.getMaxColumns() < NE_COL.CONFIRM) sh.insertColumnAfter(NE_COL.NOTE);
+  var header = sh.getRange(1, NE_COL.CONFIRM);
+  var existing = String(header.getValue() || '').trim();
+  if (existing && existing !== '登録・訂正確定') throw new Error('入会受付I列に別のデータがあります');
+  header.setValue('登録・訂正確定').setBackground('#34a853').setFontColor('#ffffff').setFontWeight('bold').setHorizontalAlignment('center');
+  sh.getRange(2, NE_COL.CONFIRM).setValue('確認後にチェック').setBackground('#ceead6');
+  var rule = SpreadsheetApp.newDataValidation().requireCheckbox().setAllowInvalid(false).build();
+  sh.getRange(NE_DATA_START_ROW, NE_COL.CONFIRM, sh.getMaxRows() - NE_DATA_START_ROW + 1, 1).setDataValidation(rule);
+  sh.setColumnWidth(NE_COL.CONFIRM, 140);
+}
+
 function initNewEnrollmentSheet_() {
   var ss = getSpreadsheet_();
   var sh = ss.getSheetByName(NEW_ENROLLMENT_SHEET_NAME);
@@ -211,6 +227,7 @@ function initNewEnrollmentSheet_() {
   sh.setColumnWidth(NE_COL.STUDENT_ID,   100);
   sh.setColumnWidth(NE_COL.NOTE,         200);
 
+  ensureEnrollmentConfirmationColumn_(sh);
   sh.setFrozenRows(1);
   sh.setRowHeight(1, 24);
   sh.setRowHeight(2, 22);
@@ -223,8 +240,8 @@ function initNewEnrollmentSheet_() {
     '③ D列（レギュラー曜日）を入力 例: 月  /  月,木\n' +
     '④ E列（コース）を入力（省略可）\n' +
     '⑤ F列（入会日）を入力 例: 2026/8/4（※2行目の説明はコピーしない）\n\n' +
-    '→ 必須3項目（氏名・曜日・入会日）がそろった時点で\n' +
-    '　 自動的に生徒マスタへ登録されます。\n' +
+    '⑥ 入力内容を確認し、I列にチェックして登録・訂正を確定\n' +
+    '　 チェックするまで生徒マスタには反映されません。\n' +
     '　 マスタの「入会月」は、入会日の年月だけが入ります。\n\n' +
     '処理状況が「✅ 処理済み」になれば完了です。'
   );
@@ -267,12 +284,20 @@ function processEnrollmentRow_(sheet, row) {
     var note     = String(vals[NE_COL.NOTE - 1]         || '').trim();
     var existingId = String(vals[NE_COL.STUDENT_ID - 1] || '').trim();
 
-    // 処理済み／処理中 or 必須項目未入力はスキップ
-    if (isEnrollmentProcessedStatus_(status) || existingId) return false;
-    if (!name || !days || !dateRaw) return false;
-
+    if (vals[NE_COL.CONFIRM - 1] !== true) return false;
+    if (status.indexOf(NE_STATUS_PROCESSING) === 0) return false;
     var startDate = parseStartDate_(dateRaw);
-    if (!startDate) return false;
+    var parsedDays = parseRegularWeekdays_(days);
+    if (!name || !days || !startDate || !parsedDays.length || (course && !/^週[1-3]$/.test(course))) {
+      sheet.getRange(row, NE_COL.STATUS).setValue(NE_STATUS_ERROR + ': 氏名・曜日・入会日・コースを確認');
+      sheet.getRange(row, NE_COL.CONFIRM).setValue(false);
+      return false;
+    }
+    if (!existingId && isEnrollmentProcessedStatus_(status)) {
+      sheet.getRange(row, NE_COL.STATUS).setValue(NE_STATUS_ERROR + ': 生徒IDがありません');
+      sheet.getRange(row, NE_COL.CONFIRM).setValue(false);
+      return false;
+    }
 
     var startYear  = startDate.getFullYear();
     var startMonth = startDate.getMonth() + 1;
@@ -288,6 +313,34 @@ function processEnrollmentRow_(sheet, row) {
       var ss = getSpreadsheet_();
       var masterSh = ss.getSheetByName(CONFIG.SHEET.MASTER);
       if (!masterSh) throw new Error('生徒マスタシートが見つかりません');
+
+      // Confirmed correction: retain the stable ID and portal token. Do not replay old rows automatically.
+      if (existingId) {
+        var records = loadMasterRecords_().filter(function(st) { return st.studentId === existingId; });
+        if (records.length !== 1) throw new Error('生徒IDの照合が一意ではありません');
+        var old = records[0];
+        if (compactNameForMatch_(old.name) !== compactNameForMatch_(name)) throw new Error('氏名変更は生徒マスタとフォームの照合を確認して管理者が実施してください');
+        var newMonth = startYear + '/' + startMonth;
+        // Moving enrollment after an actual recorded attendance requires manual review.
+        var logSh = ss.getSheetByName(CONFIG.SHEET.ATTENDANCE_LOG);
+        if (logSh && logSh.getLastRow() > 1) {
+          var lc = CONFIG.LOG_COL;
+          var logRows = logSh.getRange(2, 1, logSh.getLastRow() - 1, lc.STATUS).getValues();
+          for (var li = 0; li < logRows.length; li++) {
+            var lr = logRows[li];
+            var ld = toDateOnly_(lr[lc.LESSON_DATE - 1]);
+            var ls = String(lr[lc.STATUS - 1] || '').trim();
+            if (String(lr[lc.STUDENT_ID - 1]).trim() === existingId && ld && (ls === CONFIG.STATUS.PRESENT || ls === CONFIG.STATUS.MAKEUP) && (ld.getFullYear() * 12 + ld.getMonth() < startYear * 12 + startMonth - 1)) throw new Error('新しい入会月より前の出席ログがあります。管理者確認が必要です');
+          }
+        }
+        var mc = CONFIG.MASTER_COL;
+        masterSh.getRange(old.rowIndex, mc.COURSE, 1, 2).setValues([[course || old.course, parsedDays.join(',')]]);
+        masterSh.getRange(old.rowIndex, mc.GRADE).setValue(grade);
+        masterSh.getRange(old.rowIndex, mc.ENROLL_MONTH).setValue(newMonth);
+        markEnrollmentRowDone_(sheet, row, existingId, false);
+        syncedId = existingId;
+        return true;
+      }
 
       // 同名が既にあれば新規行は作らず紐づけのみ（トークン未発行なら発行）
       var existing = findMasterRowByName_(name);
@@ -330,6 +383,7 @@ function processEnrollmentRow_(sheet, row) {
       return true;
 
     } catch (err) {
+      sheet.getRange(row, NE_COL.CONFIRM).setValue(false);
       sheet.getRange(row, NE_COL.STATUS)
         .setValue(NE_STATUS_ERROR + ': ' + err.message)
         .setBackground('#fce8e6')
@@ -367,7 +421,7 @@ function parseStartDate_(raw) {
   var mo = parseInt(m[2], 10);
   var d  = parseInt(m[3] || '1', 10);
   var dt = new Date(y, mo - 1, d);
-  return isNaN(dt.getTime()) ? null : dt;
+  return isNaN(dt.getTime()) || dt.getFullYear() !== y || dt.getMonth() + 1 !== mo || dt.getDate() !== d ? null : dt;
 }
 
 // =============================================
@@ -391,7 +445,7 @@ function processAllPendingEnrollments_() {
   for (var r = NE_DATA_START_ROW; r <= sh.getLastRow(); r++) {
     var status = String(sh.getRange(r, NE_COL.STATUS).getValue() || '').trim();
     var existingId = String(sh.getRange(r, NE_COL.STUDENT_ID).getValue() || '').trim();
-    if (isEnrollmentProcessedStatus_(status) || existingId) {
+    if (sh.getRange(r, NE_COL.CONFIRM).getValue() !== true) {
       skipped++;
       continue;
     }

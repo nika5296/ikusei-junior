@@ -6,6 +6,7 @@ function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu('育成出欠')
     .addItem('今すぐ同期', 'syncFromMenu_')
+    .addItem('全月名簿を修復（ログ保持）', 'rebuildAllRosterLayouts')
     .addItem('新規入会受付を開く', 'openEnrollmentFromMenu_')
     .addItem('メンバー変更予定を開く', 'openMemberChangesFromMenu_')
     .addItem('同期状況を確認', 'showSyncStatusFromMenu_')
@@ -21,6 +22,7 @@ function syncFromMenu_() {
 }
 
 function openEnrollmentFromMenu_() {
+  ensureEnrollmentConfirmationColumn_(getSpreadsheet_().getSheetByName(NEW_ENROLLMENT_SHEET_NAME));
   openAttendanceSheetFromMenu_(NEW_ENROLLMENT_SHEET_NAME);
 }
 
@@ -55,6 +57,7 @@ function registerAutomationFromMenu_() {
   if (ui.alert('確認', '自動化トリガーを再登録します。通常運用では不要です。実行しますか？', ui.ButtonSet.YES_NO) !== ui.Button.YES) {
     return;
   }
+  ensureEnrollmentConfirmationColumn_(getSpreadsheet_().getSheetByName(NEW_ENROLLMENT_SHEET_NAME));
   installScheduledAutomationTriggersHeadless_();
   ui.alert('自動化トリガーを登録しました。未入力メールは送りません。');
 }

@@ -157,7 +157,8 @@ function syncAttendanceBooksAfterMemberChange_() {
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(CONFIG.LOCK_TIMEOUT_MS);
-    ensureSheets_internal_({ rebuildLayout: true });
+    ensureRosterSheetsExist_();
+    backfillUnprocessedFormRowsCore_();
     refreshAttendanceCore_();
   } finally {
     lock.releaseLock();
@@ -220,6 +221,7 @@ function runPendingMemberSync_(force) {
     SpreadsheetApp.flush();
     var digest = memberSyncDigest_();
     if (!force && props.getProperty('MEMBER_SYNC_DIGEST_V2') === digest) return 'unchanged';
+    ensureRosterSheetsExist_();
     backfillUnprocessedFormRowsCore_();
     refreshAttendanceCore_();
     SpreadsheetApp.flush();
