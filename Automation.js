@@ -129,12 +129,14 @@ function exportOpsSnapshot_() {
  * 毎朝9時・時間主導トリガーから実行
  */
 function morningBatch9am_() {
+  if (processConfirmedEnrollmentRows_()) scheduleAttendanceSyncAfterMemberEdit_();
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(120000);
     ensureRosterSheetsExist_();
     backfillUnprocessedFormRowsCore_();
     refreshAttendanceCore_();
+    recordEnrollmentAudit_();
   } catch (err) {
     Logger.log('morningBatch9am_: ' + err);
     try {
@@ -222,7 +224,8 @@ function runPendingMemberSync_(force) {
   try {
     SpreadsheetApp.flush();
     var digest = memberSyncDigest_();
-    if (!force && props.getProperty('MEMBER_SYNC_DIGEST_V2') === digest) return 'unchanged';
+    recordEnrollmentAudit_();
+    if (force !== true && props.getProperty('MEMBER_SYNC_DIGEST_V2') === digest) return 'unchanged';
     ensureRosterSheetsExist_();
     backfillUnprocessedFormRowsCore_();
     refreshAttendanceCore_();

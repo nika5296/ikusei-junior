@@ -467,7 +467,11 @@ function processFormRow_(sheet, row, skipRecompute, statusCache, onlyStudentIds)
     var rawStatus = rowValues[colIdx];
     var internal = toInternalStatus_(rawStatus);
     if (onlyStudentIds && internal !== 'PRESENT' && internal !== 'MAKEUP') continue;
-    if (!internal) internal = 'ABSENT';
+    if (!internal) {
+      var addedAt = PropertiesService.getScriptProperties().getProperty('FORM_ROW_ADDED_' + st.studentId);
+      if (addedAt && formTs.getTime() < new Date(addedAt).getTime()) continue;
+      internal = 'ABSENT';
+    }
 
     // 同日に既にPRESENT/MAKEUPが記録済みなら ABSENT は書き込まない
     if (internal === 'ABSENT') {

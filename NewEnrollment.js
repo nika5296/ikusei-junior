@@ -330,8 +330,9 @@ function processEnrollmentRow_(sheet, row) {
           for (var li = 0; li < logRows.length; li++) {
             var lr = logRows[li];
             var ld = toDateOnly_(lr[lc.LESSON_DATE - 1]);
-            var ls = String(lr[lc.STATUS - 1] || '').trim();
-            if (String(lr[lc.STUDENT_ID - 1]).trim() === existingId && ld && (ld.getFullYear() * 12 + ld.getMonth() < startYear * 12 + startMonth - 1)) throw new Error('新しい入会月より前の出欠ログがあります。管理者確認が必要です');
+            if (String(lr[lc.STUDENT_ID - 1]).trim() !== existingId || !ld) continue;
+            if (ld.getFullYear() * 12 + ld.getMonth() < startYear * 12 + startMonth - 1) throw new Error('新しい入会月より前の出欠ログがあります。管理者確認が必要です');
+            if (parsedDays.slice().sort().join(',') !== old.regularWeekdays.slice().sort().join(',') || (course && course !== old.course)) throw new Error('既存出欠ログがある曜日・コース変更はメンバー変更予定で適用月を指定してください');
           }
         }
         var mc = CONFIG.MASTER_COL;

@@ -7,11 +7,13 @@ function onOpen() {
   ui.createMenu('育成出欠')
     .addItem('今すぐ同期', 'syncFromMenu_')
     .addItem('全月名簿を修復（ログ保持）', 'rebuildAllRosterLayouts')
+    .addItem('入会整合性・修正バッチ', 'repairEnrollmentIntegrityBatch')
     .addItem('新規入会受付を開く', 'openEnrollmentFromMenu_')
     .addItem('メンバー変更予定を開く', 'openMemberChangesFromMenu_')
     .addItem('同期状況を確認', 'showSyncStatusFromMenu_')
     .addSeparator()
     .addSubMenu(ui.createMenu('管理者向け')
+      .addItem('フォームに不足生徒を追加', 'syncAttendanceFormStudentsFromMenu_')
       .addItem('自動化トリガーを再登録', 'registerAutomationFromMenu_'))
     .addToUi();
 }
